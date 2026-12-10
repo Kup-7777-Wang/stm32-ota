@@ -1,0 +1,33 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Stm32Ota.Core", "core\Stm32Ota.Core.csproj", "{FDAC6C9E-5A1B-43F6-AF7E-8C92024B4B07}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Stm32Ota.Cli", "cli\Stm32Ota.Cli.csproj", "{C455631C-573C-4AC9-A66A-0DA8EDE32D5C}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Stm32Ota.Gui", "gui\Stm32Ota.Gui.csproj", "{AC927858-595D-4F02-BAAE-D778CEDEFAC4}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{FDAC6C9E-5A1B-43F6-AF7E-8C92024B4B07}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{FDAC6C9E-5A1B-43F6-AF7E-8C92024B4B07}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{FDAC6C9E-5A1B-43F6-AF7E-8C92024B4B07}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{FDAC6C9E-5A1B-43F6-AF7E-8C92024B4B07}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C455631C-573C-4AC9-A66A-0DA8EDE32D5C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C455631C-573C-4AC9-A66A-0DA8EDE32D5C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C455631C-573C-4AC9-A66A-0DA8EDE32D5C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C455631C-573C-4AC9-A66A-0DA8EDE32D5C}.Release|Any CPU.Build.0 = Release|Any CPU
+		{AC927858-595D-4F02-BAAE-D778CEDEFAC4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{AC927858-595D-4F02-BAAE-D778CEDEFAC4}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{AC927858-595D-4F02-BAAE-D778CEDEFAC4}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{AC927858-595D-4F02-BAAE-D778CEDEFAC4}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+EndGlobal
