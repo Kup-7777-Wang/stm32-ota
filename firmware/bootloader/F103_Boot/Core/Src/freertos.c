@@ -25,7 +25,8 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "boot_info.h"
+#include "boot_flash.h"
+#include "boot_board_identity.h"
 #include "usart.h"
 /* USER CODE END Includes */
 
@@ -46,13 +47,13 @@
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN Variables */
-
+osThreadId ledTaskHandle;
 /* USER CODE END Variables */
 osThreadId defaultTaskHandle;
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
-
+void StartLedTask(void const * argument);
 /* USER CODE END FunctionPrototypes */
 
 void StartDefaultTask(void const * argument);
@@ -107,7 +108,9 @@ void MX_FREERTOS_Init(void) {
   defaultTaskHandle = osThreadCreate(osThread(defaultTask), NULL);
 
   /* USER CODE BEGIN RTOS_THREADS */
-  /* add threads, ... */
+  /* definition and creation of ledTask */
+  osThreadDef(ledTask, StartLedTask, osPriorityNormal, 0, 128);
+  ledTaskHandle = osThreadCreate(osThread(ledTask), NULL);
   /* USER CODE END RTOS_THREADS */
 
 }
@@ -122,11 +125,20 @@ void MX_FREERTOS_Init(void) {
 void StartDefaultTask(void const * argument)
 {
   /* USER CODE BEGIN StartDefaultTask */
-  BootInfoReceiver receiver = {{0U}, 0U};
-  uint8_t reply[BOOT_INFO_REPLY_SIZE];
+  static BootInfoReceiver receiver;
+  BootDeviceIdentity device;
+  static uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE];
   uint8_t request;
   uint16_t reply_size;
-  const uint16_t flash_kib = *(const volatile uint16_t *)FLASHSIZE_BASE;
+
+  device.flash_kib = BootFlash_DeviceSizeKiB();
+  device.instrument_type = BOOT_BOARD_INSTRUMENT;
+  device.module_role = BOOT_BOARD_ROLE;
+  device.node_id = BOOT_BOARD_NODE_ID;
+  device.board_type = BOOT_BOARD_TYPE;
+  device.uid[0] = HAL_GetUIDw0();
+  device.uid[1] = HAL_GetUIDw1();
+  device.uid[2] = HAL_GetUIDw2();
 
   for (;;)
   {
@@ -136,7 +148,7 @@ void StartDefaultTask(void const * argument)
       continue;
     }
 
-    reply_size = BootInfo_ReceiveByte(&receiver, request, flash_kib, reply);
+    reply_size = BootInfo_ReceiveByte(&receiver, request, &device, reply);
     if (reply_size > 0U)
     {
       (void)HAL_UART_Transmit(&huart4, reply, reply_size, 20U);
@@ -147,6 +159,20 @@ void StartDefaultTask(void const * argument)
 
 /* Private application code --------------------------------------------------*/
 /* USER CODE BEGIN Application */
+/**
+  * @brief  Function implementing the ledTask thread.
+  * @param  argument: Not used
+  * @retval None
+  */
+void StartLedTask(void const * argument)
+{
+  (void)argument;
 
+  for (;;)
+  {
+    HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
+    osDelay(100U);
+  }
+}
 /* USER CODE END Application */
 
