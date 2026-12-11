@@ -25,6 +25,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "boot_info.h"
 #include "usart.h"
 /* USER CODE END Includes */
 
@@ -121,17 +122,25 @@ void MX_FREERTOS_Init(void) {
 void StartDefaultTask(void const * argument)
 {
   /* USER CODE BEGIN StartDefaultTask */
-  static const uint8_t reply[] = "F103_BOOT OK\r\n";
+  BootInfoReceiver receiver = {{0U}, 0U};
+  uint8_t reply[BOOT_INFO_REPLY_SIZE];
   uint8_t request;
+  uint16_t reply_size;
+  const uint16_t flash_kib = *(const volatile uint16_t *)FLASHSIZE_BASE;
 
-  /* Bench probe for verifying the physical serial link. */
   for (;;)
   {
-    if (HAL_UART_Receive(&huart2, &request, 1U, 20U) == HAL_OK && request == '?')
+    if (HAL_UART_Receive(&huart4, &request, 1U, 20U) != HAL_OK)
     {
-      (void)HAL_UART_Transmit(&huart2, reply, (uint16_t)(sizeof(reply) - 1U), 20U);
+      receiver.count = 0U;
+      continue;
     }
-    osDelay(1U);
+
+    reply_size = BootInfo_ReceiveByte(&receiver, request, flash_kib, reply);
+    if (reply_size > 0U)
+    {
+      (void)HAL_UART_Transmit(&huart4, reply, reply_size, 20U);
+    }
   }
   /* USER CODE END StartDefaultTask */
 }
