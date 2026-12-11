@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using Stm32Ota.Core;
@@ -11,6 +12,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<PlanRow> _rows = [];
     private readonly Dictionary<string, int> _rowIndexes = new(StringComparer.Ordinal);
     private CancellationTokenSource? _cancellation;
+    private bool _isProbing;
 
     public MainWindow()
     {
@@ -28,15 +30,58 @@ public partial class MainWindow : Window
         LoadPlan(profile);
         bool usesSerial = profile.Root.Link == "串口";
         SerialPortPanel.Visibility = usesSerial ? Visibility.Visible : Visibility.Collapsed;
+        F103ProbePanel.Visibility = profile.Id == "f103" ? Visibility.Visible : Visibility.Collapsed;
         if (usesSerial)
             RefreshPorts();
     }
 
     private void OnRefreshPorts(object sender, RoutedEventArgs e) => RefreshPorts();
 
+    private void OnPortChanged(object sender, SelectionChangedEventArgs e)
+    {
+        ProbeButton.IsEnabled = InfoButton.IsEnabled = PortPicker.SelectedItem is string;
+        ProbeStatus.Text = string.Empty;
+    }
+
+    private async void OnProbeF103(object sender, RoutedEventArgs e) =>
+        await RunSerialCheck(port => $"通信成功 · {F103SerialProbe.Check(port)}");
+
+    private async void OnReadF103Info(object sender, RoutedEventArgs e) =>
+        await RunSerialCheck(port => F103SerialProbe.ReadInfo(port).ToString());
+
+    private async Task RunSerialCheck(Func<string, string> check)
+    {
+        if (_isProbing || _cancellation is not null || PortPicker.SelectedItem is not string portName)
+            return;
+
+        _isProbing = true;
+        SetOperationControlsEnabled(false);
+        ProbeStatus.Text = $"正在检测 {portName}…";
+        try
+        {
+            ProbeStatus.Text = await Task.Run(() => check(portName));
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException
+            or ArgumentException or PlatformNotSupportedException)
+        {
+            ProbeStatus.Text = error.Message;
+        }
+        finally
+        {
+            _isProbing = false;
+            SetOperationControlsEnabled(true);
+        }
+    }
+
+    private void SetOperationControlsEnabled(bool enabled)
+    {
+        RunButton.IsEnabled = ProfilePicker.IsEnabled = SerialPortPanel.IsEnabled = enabled;
+    }
+
     private void RefreshPorts()
     {
         string? selectedPort = PortPicker.SelectedItem as string;
+        ProbeStatus.Text = string.Empty;
         try
         {
             string[] ports = SerialPortDiscovery.GetPortNames();
@@ -77,13 +122,13 @@ public partial class MainWindow : Window
 
     private async void OnRun(object sender, RoutedEventArgs e)
     {
-        if (ProfilePicker.SelectedItem is not ProductProfile profile || _cancellation is not null)
+        if (ProfilePicker.SelectedItem is not ProductProfile profile || _cancellation is not null || _isProbing)
             return;
 
         LoadPlan(profile);
         using var cancellation = new CancellationTokenSource();
         _cancellation = cancellation;
-        RunButton.IsEnabled = ProfilePicker.IsEnabled = false;
+        SetOperationControlsEnabled(false);
         CancelButton.IsEnabled = true;
         RunStatus.Text = "正在模拟升级";
 
@@ -100,7 +145,7 @@ public partial class MainWindow : Window
         finally
         {
             _cancellation = null;
-            RunButton.IsEnabled = ProfilePicker.IsEnabled = true;
+            SetOperationControlsEnabled(true);
             CancelButton.IsEnabled = false;
         }
     }

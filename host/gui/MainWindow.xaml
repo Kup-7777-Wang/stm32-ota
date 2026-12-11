@@ -111,10 +111,21 @@
                                 <Button Content="刷新" Click="OnRefreshPorts" MinWidth="72" MinHeight="34"
                                         Margin="0,0,8,0" AutomationProperties.Name="刷新串口" />
                                 <ComboBox x:Name="PortPicker" Width="130" Height="34" Padding="8,3"
-                                          VerticalContentAlignment="Center" AutomationProperties.Name="本机串口" />
+                                          VerticalContentAlignment="Center" SelectionChanged="OnPortChanged"
+                                          AutomationProperties.Name="本机串口" />
                             </DockPanel>
                             <TextBlock x:Name="PortStatus" Foreground="#455B66" Margin="0,5,0,0"
                                        TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                            <StackPanel x:Name="F103ProbePanel" Margin="0,8,0,0" Visibility="Collapsed">
+                                <StackPanel Orientation="Horizontal">
+                                    <Button x:Name="ProbeButton" Content="连接测试" Click="OnProbeF103" IsEnabled="False"
+                                            MinHeight="34" Margin="0,0,8,0" />
+                                    <Button x:Name="InfoButton" Content="读取设备" Click="OnReadF103Info" IsEnabled="False"
+                                            MinHeight="34" />
+                                </StackPanel>
+                                <TextBlock x:Name="ProbeStatus" Foreground="#455B66" Margin="0,5,0,0"
+                                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                            </StackPanel>
                         </StackPanel>
                     </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Bottom">

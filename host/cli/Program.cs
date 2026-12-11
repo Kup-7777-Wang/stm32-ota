@@ -27,6 +27,23 @@ if (args is ["ports"])
     }
 }
 
+if (args is ["probe-f103" or "info-f103", string portName])
+{
+    try
+    {
+        Console.WriteLine(args[0] == "info-f103"
+            ? F103SerialProbe.ReadInfo(portName).ToString()
+            : F103SerialProbe.Check(portName));
+        return 0;
+    }
+    catch (Exception error) when (error is IOException or InvalidDataException
+        or ArgumentException or PlatformNotSupportedException)
+    {
+        Console.Error.WriteLine(error.Message);
+        return 1;
+    }
+}
+
 if (args is ["profiles"])
 {
     foreach (ProductProfile profile in ProductProfiles.All)
@@ -92,6 +109,8 @@ static void PrintUsage() =>
     Console.WriteLine("""
         Stm32Ota.Cli
           ports
+          probe-f103 <COM>
+          info-f103 <COM>
           profiles
           plan <profile>
           simulate <profile> [--fail <node>]
