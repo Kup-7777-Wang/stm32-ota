@@ -16,7 +16,7 @@ public partial class MainWindow : Window
     private readonly SemaphoreSlim _serialAccess = new(1);
     private CancellationTokenSource? _cancellation;
     private CancellationTokenSource? _handshakeCancellation;
-    private string? _handshakePort;
+    private SerialConnection? _handshakeConnection;
     private F103DetectedDevice? _device;
     private InstrumentUpgradeProfile? _instrument;
     private bool _bootloaderLocked;
@@ -28,6 +28,9 @@ public partial class MainWindow : Window
         InitializeComponent();
         InitializeWorkbench();
         PlanGrid.ItemsSource = _rows;
+        BaudRatePicker.ItemsSource = new[] { F103SerialProbe.DefaultBaudRate, F103SerialProbe.PumpRs485BaudRate };
+        BaudRatePicker.SelectedIndex = 0;
+        BaudRatePicker.SelectionChanged += OnSerialSelectionChanged;
         ProfilePicker.ItemsSource = ProductProfiles.All;
         ProfilePicker.SelectedIndex = 0;
     }
@@ -41,18 +44,19 @@ public partial class MainWindow : Window
         bool isF103 = profile.Id == "f103";
         SerialPortPanel.Visibility = usesSerial ? Visibility.Visible : Visibility.Collapsed;
         F103ProbePanel.Visibility = isF103 ? Visibility.Visible : Visibility.Collapsed;
+        BaudRatePanel.Visibility = F103ProbePanel.Visibility;
         FirmwareColumn.Visibility = isF103 ? Visibility.Visible : Visibility.Collapsed;
         VersionColumn.Visibility = FirmwareColumn.Visibility;
         AutoDetectCheck.Visibility = FirmwareColumn.Visibility;
         RouteColumn.Header = isF103 ? "模块" : "节点路径";
         PlanTitle.Text = isF103 ? "仪器模块与固件" : "升级顺序";
-        ResizePlanColumns();
         if (isF103)
             ShowInstrument(null);
         else
         {
+            AdvancedPopup.IsOpen = false;
             CancelAutomaticHandshake();
-            _handshakePort = null;
+            _handshakeConnection = null;
             _device = null;
             _instrument = null;
             _bootloaderLocked = false;
@@ -67,24 +71,33 @@ public partial class MainWindow : Window
             RefreshPorts();
         UpdateSerialActions();
         UpdateAutomaticHandshake();
+        WorkbenchScroll.ScrollToTop();
     }
 
     private void OnRefreshPorts(object sender, RoutedEventArgs e) => RefreshPorts();
 
-    private void OnPortChanged(object sender, SelectionChangedEventArgs e)
+    private void OnSerialSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        ProbeStatus.Text = string.Empty;
+        ProbeStatusText = string.Empty;
         UpdateSerialActions();
         if (!_refreshingPorts)
         {
-            if (PortPicker.SelectedItem is string port)
-                AddLog($"已选择串口 {port} · 115200 / 8N1");
+            if (SelectedConnection is SerialConnection connection)
+                AddLog($"已选择串口 {connection.Port} · {connection.BaudRate} / 8N1");
             UpdateAutomaticHandshake();
         }
     }
 
+    private SerialConnection? SelectedConnection =>
+        PortPicker.SelectedItem is string port && BaudRatePicker.SelectedItem is int baudRate
+            ? new SerialConnection(port, baudRate)
+            : null;
+
+    private readonly record struct SerialConnection(string Port, int BaudRate);
+
     private void OnTargetChanged(object sender, SelectionChangedEventArgs e)
     {
+        RefreshUpgradeTarget();
         if (PlanGrid.SelectedItem is PlanRow { Module: not null })
             UpdateAutomaticHandshake();
     }
@@ -97,30 +110,32 @@ public partial class MainWindow : Window
         if (F103ProbePanel.Visibility != Visibility.Visible)
             return;
 
-        string? port = PortPicker.SelectedItem as string;
-        if (string.Equals(port, _handshakePort, StringComparison.Ordinal))
+        SerialConnection? selected = SelectedConnection;
+        if (selected == _handshakeConnection)
         {
-            if (AutoDetectCheck.IsChecked == true && port is not null && !_bootloaderLocked && _handshakeCancellation is null &&
+            if (AutoDetectCheck.IsChecked == true && selected is SerialConnection connection &&
+                !_bootloaderLocked && _handshakeCancellation is null &&
                 _device is F103DetectedDevice device && DirectModule is not null && PlanGrid.SelectedIndex == 0)
-                _ = CaptureSelectedTarget(port, device);
+                _ = CaptureSelectedTarget(connection, device);
             return;
         }
 
         CancelAutomaticHandshake();
-        _handshakePort = port;
+        _handshakeConnection = selected;
         _bootloaderLocked = false;
         ShowInstrument(null);
-        if (port is not null && AutoDetectCheck.IsChecked == true)
-            _ = CaptureSelectedTarget(port);
+        if (selected is SerialConnection newConnection && AutoDetectCheck.IsChecked == true)
+            _ = CaptureSelectedTarget(newConnection);
     }
 
-    private async Task CaptureSelectedTarget(string port, F103DetectedDevice? target = null)
+    private async Task CaptureSelectedTarget(SerialConnection connection, F103DetectedDevice? target = null)
     {
         using var cancellation = new CancellationTokenSource();
         _handshakeCancellation = cancellation;
         CancelButton.IsEnabled = true;
-        HandshakeStatus.Text = target is null ? $"正在识别仪器 · {port}" : $"自动握手中 · {port} · 模块 {target.NodeId}";
-        AddLog(HandshakeStatus.Text);
+        string serial = $"{connection.Port} · {connection.BaudRate} / 8N1";
+        HandshakeStatusText = target is null ? $"正在识别仪器 · {serial}" : $"自动握手中 · {serial} · 模块 {target.NodeId}";
+        AddLog(HandshakeStatusText);
         try
         {
             await _serialAccess.WaitAsync(cancellation.Token);
@@ -129,10 +144,10 @@ public partial class MainWindow : Window
                 F103DetectedDevice device = await Task.Run(() =>
                 {
                     if (target is null)
-                        return F103SerialProbe.DiscoverDevice(port, cancellation.Token);
+                        return F103SerialProbe.DiscoverDevice(connection.Port, cancellation.Token, connection.BaudRate);
 
                     F103DeviceIdentity boot = F103SerialProbe.CaptureBootloader(
-                        port, target.Board, target.NodeId, cancellation.Token, target.Uid);
+                        connection.Port, target.Board, target.NodeId, cancellation.Token, target.Uid, connection.BaudRate);
                     return target with { InBootloader = true, BootInfo = boot.BootInfo, AppVersion = null };
                 });
                 if (_handshakeCancellation != cancellation)
@@ -140,10 +155,10 @@ public partial class MainWindow : Window
 
                 _bootloaderLocked = device.InBootloader;
                 ShowInstrument(device);
-                HandshakeStatus.Text = device.InBootloader
+                HandshakeStatusText = device.InBootloader
                     ? "Bootloader 已锁定"
                     : "APP 已识别，选择模块或固件后可进入升级。";
-                AddLog($"{InstrumentTitle.Text} · 模块 {device.NodeId} · {HandshakeStatus.Text}", "OK");
+                AddLog($"{InstrumentTitle.Text} · 模块 {device.NodeId} · {HandshakeStatusText}", "OK");
                 if (device.BootInfo is F103BootInfo info)
                     AddLog(info.ToString());
             }
@@ -159,8 +174,8 @@ public partial class MainWindow : Window
         {
             if (_handshakeCancellation == cancellation)
             {
-                HandshakeStatus.Text = $"自动握手暂停 · {error.Message}";
-                AddLog(HandshakeStatus.Text, "WARN");
+                HandshakeStatusText = $"自动握手暂停 · {error.Message}";
+                AddLog(HandshakeStatusText, "WARN");
             }
         }
         finally
@@ -186,8 +201,9 @@ public partial class MainWindow : Window
     private void UpdateSerialActions()
     {
         bool available = F103ProbePanel.Visibility == Visibility.Visible &&
-            _cancellation is null && PortPicker.SelectedItem is string;
+            _cancellation is null && SelectedConnection is not null;
         WaitButton.IsEnabled = PingButton.IsEnabled = ProbeButton.IsEnabled = InfoButton.IsEnabled = available;
+        AdvancedButton.IsEnabled = available;
         FirmwareFolderButton.IsEnabled = available && _instrument is not null;
         SelectImageButton.IsEnabled = available && _instrument is not null &&
             (DirectModule is not null || PlanGrid.SelectedItem is PlanRow { Module: not null });
@@ -232,13 +248,14 @@ public partial class MainWindow : Window
                             : "—"));
                 }
             }
-            HandshakeStatus.Text = string.Empty;
-            ProbeStatus.Text = string.Empty;
+            HandshakeStatusText = string.Empty;
+            ProbeStatusText = string.Empty;
             RunProgress.Maximum = Math.Max(1, _rows.Count);
             RunProgress.Value = 0;
-            RunStatus.Text = "等待开始";
+            RunStatusText = "等待开始";
             ElapsedLabel.Text = string.Empty;
             SetWorkflowStep(1);
+            ResetDashboard();
         }
         else if (device?.BootInfo is F103BootInfo info)
         {
@@ -261,26 +278,29 @@ public partial class MainWindow : Window
 
     private async void OnWaitForBootloader(object sender, RoutedEventArgs e) =>
         await RunSerialAction("等待 F103 Bootloader · 请在 30 秒内按下设备复位键",
-            (port, token, _) => $"已进入 Bootloader · {F103SerialProbe.WaitForBootloader(port, token)}",
+            (connection, token, _) => $"已进入 Bootloader · {F103SerialProbe.WaitForBootloader(connection.Port, token, connection.BaudRate)}",
             canCancel: true);
 
     private async void OnPingF103(object sender, RoutedEventArgs e) =>
-        await RunSerialAction("正在检测串口…", (port, _, _) => $"串口通信成功 · {F103SerialProbe.Check(port)}");
+        await RunSerialAction("正在检测串口…",
+            (connection, _, _) => $"串口通信成功 · {F103SerialProbe.ReadInfo(connection.Port, connection.BaudRate)}");
 
     private void OnIdentifyF103(object sender, RoutedEventArgs e)
     {
-        if (_cancellation is not null || PortPicker.SelectedItem is not string port)
+        if (_cancellation is not null || SelectedConnection is not SerialConnection connection)
             return;
+        AdvancedPopup.IsOpen = false;
         CancelAutomaticHandshake();
-        _handshakePort = port;
-        _ = CaptureSelectedTarget(port);
+        _handshakeConnection = connection;
+        _ = CaptureSelectedTarget(connection);
     }
 
     private async void OnReadF103Info(object sender, RoutedEventArgs e)
     {
         F103DetectedDevice? target = _device;
         F103BootInfo? reported = null;
-        await RunSerialAction("正在读取设备…", (port, _, _) => (reported = F103SerialProbe.ReadInfo(port)).ToString());
+        await RunSerialAction("正在读取设备…",
+            (connection, _, _) => (reported = F103SerialProbe.ReadInfo(connection.Port, connection.BaudRate)).ToString());
         if (reported is not null && target is not null && ReferenceEquals(target, _device))
             ShowInstrument(target with { InBootloader = true, BootInfo = reported, AppVersion = null });
     }
@@ -320,10 +340,13 @@ public partial class MainWindow : Window
         if (!_rowIndexes.TryGetValue(module.NodeId, out int index) || _rows[index].Module != module)
             return;
 
-        _rows[index] = _rows[index] with { ImagePath = dialog.FileName, Status = "待执行", Message = string.Empty, Percent = 0 };
+        _rows[index] = _rows[index] with
+        {
+            ImagePath = dialog.FileName, Status = "待执行", Message = string.Empty, Percent = 0, TargetVersion = null
+        };
         PlanGrid.SelectedIndex = index;
-        ProbeStatus.Text = $"已选择 {Path.GetFileName(dialog.FileName)}";
-        AddLog(ProbeStatus.Text);
+        ProbeStatusText = $"已选择 {Path.GetFileName(dialog.FileName)}";
+        AddLog(ProbeStatusText);
         ResetUpgradeSummary();
         RefreshFirmwareSummary();
         SetWorkflowStep(2);
@@ -350,11 +373,12 @@ public partial class MainWindow : Window
                 ImagePath = files.GetValueOrDefault(step.Module.NodeId),
                 Status = "待执行",
                 Message = string.Empty,
-                Percent = 0
+                Percent = 0,
+                TargetVersion = null
             };
         }
-        ProbeStatus.Text = $"已匹配 {files.Count}/{instrument.Steps.Count} 个固件";
-        AddLog($"{ProbeStatus.Text} · {dialog.FolderName}");
+        ProbeStatusText = $"已匹配 {files.Count}/{instrument.Steps.Count} 个固件";
+        AddLog($"{ProbeStatusText} · {dialog.FolderName}");
         ResetUpgradeSummary();
         RefreshFirmwareSummary();
         SetWorkflowStep(files.Count == instrument.Steps.Count ? 2 : 1);
@@ -370,15 +394,17 @@ public partial class MainWindow : Window
             return;
 
         await RunSerialAction("正在预检镜像…",
-            (port, _, _) => F103SerialProbe.CheckImage(port, module.Board, path, module.Address, device.Uid).ToString(),
+            (connection, _, _) => F103SerialProbe.CheckImage(
+                connection.Port, module.Board, path, module.Address, device.Uid, connection.BaudRate).ToString(),
             validatesImage: true);
     }
 
     private void ResetUpgradeSummary()
     {
         RunProgress.Value = 0;
-        RunStatus.Text = "等待开始";
+        RunStatusText = "等待开始";
         ElapsedLabel.Text = string.Empty;
+        ResetDashboard();
     }
 
     private async void OnStartApp(object sender, RoutedEventArgs e)
@@ -386,10 +412,10 @@ public partial class MainWindow : Window
         if (DirectModule is not InstrumentModule module || _device is not F103DetectedDevice device)
             return;
 
-        await RunSerialAction("正在请求启动 APP…", (port, token, _, acknowledged) =>
+        await RunSerialAction("正在请求启动 APP…", (connection, token, _, acknowledged) =>
         {
-            F103AppLaunchResult result = F103SerialProbe.RunAppAndConfirm(port, module.Board, module.Address,
-                device.Uid, token, acknowledged);
+            F103AppLaunchResult result = F103SerialProbe.RunAppAndConfirm(connection.Port, module.Board, module.Address,
+                device.Uid, token, acknowledged, connection.BaudRate);
             return new SerialOutcome($"{result.Summary}\n镜像 {result.Image.Size:N0} 字节 · CRC32 {result.Image.Crc32:X8}",
                 result);
         }, canCancel: true, suppressHandshakeAfter: true);
@@ -406,10 +432,10 @@ public partial class MainWindow : Window
             return Task.CompletedTask;
 
         string name = Path.GetFileName(path);
-        return RunSerialAction($"等待设备 · {name} · 旧版 APP 如未响应可按复位键", (port, token, progress, acknowledged) =>
+        return RunSerialAction($"等待设备 · {name} · 旧版 APP 如未响应可按复位键", (connection, token, progress, acknowledged) =>
         {
-            F103ImageCheckResult result = F103SerialProbe.UpgradeImage(port, module.Board, path, runAfterWrite,
-                progress, token, module.Address, device.Uid, acknowledged);
+            F103ImageCheckResult result = F103SerialProbe.UpgradeImage(connection.Port, module.Board, path, runAfterWrite,
+                progress, token, module.Address, device.Uid, acknowledged, connection.BaudRate);
             string next = result.AppLaunch?.Summary ?? "可点击「启动 APP」。";
             return new SerialOutcome($"Flash 回读校验通过 · {next}\n{result.Device}\n" +
                 $"镜像 {result.Image.Size:N0} 字节 · CRC32 {result.Image.Crc32:X8}",
@@ -418,25 +444,25 @@ public partial class MainWindow : Window
     }
 
     private Task RunSerialAction(string openingStatus,
-        Func<string, CancellationToken, Action<uint, uint>, string> action, bool canCancel = false,
+        Func<SerialConnection, CancellationToken, Action<uint, uint>, string> action, bool canCancel = false,
         bool validatesImage = false) =>
-        RunSerialAction(openingStatus, (port, token, progress, _) => new SerialOutcome(action(port, token, progress)),
+        RunSerialAction(openingStatus, (connection, token, progress, _) => new SerialOutcome(action(connection, token, progress)),
             canCancel: canCancel, validatesImage: validatesImage);
 
     private async Task RunSerialAction(string openingStatus,
-        Func<string, CancellationToken, Action<uint, uint>, Action, SerialOutcome> action, bool canCancel = false,
+        Func<SerialConnection, CancellationToken, Action<uint, uint>, Action, SerialOutcome> action, bool canCancel = false,
         bool isUpgrade = false, bool suppressHandshakeAfter = false, bool validatesImage = false)
     {
         if (_cancellation is not null || F103ProbePanel.Visibility != Visibility.Visible ||
-            PortPicker.SelectedItem is not string portName)
+            SelectedConnection is not SerialConnection connection)
             return;
 
         using var cancellation = new CancellationTokenSource();
         bool wasHandshaking = CancelAutomaticHandshake();
         BeginOperation(cancellation, canCancel);
         if (wasHandshaking || suppressHandshakeAfter)
-            HandshakeStatus.Text = "自动握手已暂停，串口由当前操作使用。";
-        ProbeStatus.Text = openingStatus;
+            HandshakeStatusText = "自动握手已暂停，串口由当前操作使用。";
+        ProbeStatusText = openingStatus;
         AddLog(openingStatus);
         var clock = Stopwatch.StartNew();
         int nextLogPercent = 0;
@@ -447,7 +473,9 @@ public partial class MainWindow : Window
             ElapsedLabel.Text = string.Empty;
             RunProgress.Maximum = 100;
             RunProgress.Value = 0;
-            SetUpgradeStatus("进行中", openingStatus, 0);
+            StartDashboardClock(clock);
+            SetDashboardStatus("升级中");
+            SetUpgradeStatus("等待设备", openingStatus, 0);
         }
 
         IProgress<(uint Written, uint Total)> progress = new Progress<(uint Written, uint Total)>(value =>
@@ -455,14 +483,17 @@ public partial class MainWindow : Window
             if (_cancellation != cancellation || !isUpgrade || cancellation.IsCancellationRequested)
                 return;
 
-            RunProgress.Value = 95.0 * value.Written / value.Total;
-            int percent = (int)(100.0 * value.Written / value.Total);
+            if (value.Total == 0)
+                return;
+            RunProgress.Value = 100.0 * value.Written / value.Total;
+            int percent = (int)RunProgress.Value;
             SetWorkflowStep(3);
-            string message = value.Written == value.Total
+            bool writeFinished = value.Written == value.Total;
+            string message = writeFinished
                 ? "已发送全部数据 · 等待设备回读校验和应答"
                 : $"已写入 {value.Written:N0} / {value.Total:N0} 字节";
-            ProbeStatus.Text = message;
-            SetUpgradeStatus("进行中", message, (int)RunProgress.Value);
+            ProbeStatusText = message;
+            SetUpgradeStatus(writeFinished ? "校验中" : "写入中", message, percent);
             if (percent >= nextLogPercent)
             {
                 AddLog(message);
@@ -474,7 +505,7 @@ public partial class MainWindow : Window
             if (_cancellation != cancellation)
                 return;
 
-            ProbeStatus.Text = message;
+            ProbeStatusText = message;
             AddLog(message);
             _appStartAcknowledged = true;
             if (_device is F103DetectedDevice device)
@@ -485,6 +516,7 @@ public partial class MainWindow : Window
                 SetWorkflowStep(4);
                 RunProgress.Value = RunProgress.Maximum;
                 SetUpgradeStatus("待确认", message, 100);
+                SetDashboardStatus("待确认");
             }
         });
 
@@ -494,7 +526,7 @@ public partial class MainWindow : Window
             SerialOutcome outcome;
             try
             {
-                outcome = await Task.Run(() => action(portName, cancellation.Token,
+                outcome = await Task.Run(() => action(connection, cancellation.Token,
                     (written, total) => progress.Report((written, total)),
                     () => launchStatus.Report("RUN_APP 已应答 · 正在读取同一设备的 APP 版本")));
             }
@@ -502,36 +534,53 @@ public partial class MainWindow : Window
             {
                 _serialAccess.Release();
             }
-            ProbeStatus.Text = outcome.Message.Split('\n', 2)[0];
+            ProbeStatusText = outcome.Message.Split('\n', 2)[0];
             string status = ApplyAppOutcome(outcome);
             AddLog(outcome.Message, status == "待确认" ? "WARN" : status == "失败" ? "ERROR" : "OK");
             if (validatesImage)
                 SetWorkflowStep(3);
-            if (isUpgrade)
+            if (isUpgrade || (outcome.Launch is not null && _rows.Count == 1 &&
+                _rows[0].Status is ("已写入" or "待确认")))
             {
                 RunProgress.Value = RunProgress.Maximum;
-                SetUpgradeStatus(status, ProbeStatus.Text, 100);
-                SetWorkflowStep(4, completed: status is "成功" or "已运行");
+                string moduleStatus = outcome.Launch is null ? "已写入" : status;
+                if (outcome.Launch?.ExpectedVersion is Version expectedVersion)
+                    _rows[0] = _rows[0] with { TargetVersion = expectedVersion };
+                SetUpgradeStatus(moduleStatus, ProbeStatusText, 100);
+                SetDashboardStatus(status == "已运行" ? "升级成功" : status == "失败" ? "升级失败" : moduleStatus);
+                SetWorkflowStep(4, completed: status == "已运行", failed: status == "失败");
+                RefreshUpgradeTarget();
             }
         }
         catch (OperationCanceledException error) when (cancellation.IsCancellationRequested)
         {
-            ProbeStatus.Text = $"已取消 · {error.Message}";
-            AddLog(ProbeStatus.Text, "WARN");
+            ProbeStatusText = $"已取消 · {error.Message}";
+            AddLog(ProbeStatusText, "WARN");
             if (isUpgrade)
-                SetUpgradeStatus("已取消", ProbeStatus.Text);
+            {
+                SetUpgradeStatus("已取消", ProbeStatusText);
+                SetDashboardStatus("已取消");
+            }
         }
         catch (Exception error) when (IsSerialError(error))
         {
-            ProbeStatus.Text = error.Message;
-            AddLog(ProbeStatus.Text, "ERROR");
+            ProbeStatusText = error.Message;
+            AddLog(ProbeStatusText, "ERROR");
             if (isUpgrade)
+            {
                 SetUpgradeStatus("失败", error.Message);
+                SetDashboardStatus("升级失败");
+            }
+            if (isUpgrade || validatesImage)
+                SetWorkflowStep(_workflowStep, failed: true);
         }
         finally
         {
             if (isUpgrade)
+            {
+                StopDashboardClock();
                 ElapsedLabel.Text = $"本次耗时 {clock.Elapsed.TotalSeconds:F1} s";
+            }
             if (suppressHandshakeAfter)
             {
                 // Do not recapture an APP that was just asked to start.
@@ -540,11 +589,11 @@ public partial class MainWindow : Window
             }
             FinishOperation();
             if (suppressHandshakeAfter && !_closeWhenIdle)
-                HandshakeStatus.Text = "自动握手已暂停。开始下一次升级时，请重新选择模块或镜像。";
+                HandshakeStatusText = "自动握手已暂停。开始下一次升级时，请重新选择模块或镜像。";
             else if (wasHandshaking && !_closeWhenIdle)
             {
                 if (_device is null)
-                    _handshakePort = null;
+                    _handshakeConnection = null;
                 UpdateAutomaticHandshake();
             }
         }
@@ -573,7 +622,7 @@ public partial class MainWindow : Window
 
         return outcome.Launch?.Status switch
         {
-            F103AppStatus.Running => "已运行",
+            F103AppStatus.Running or F103AppStatus.VersionMatched => "已运行",
             F103AppStatus.Unconfirmed => "待确认",
             F103AppStatus.VersionMismatch or F103AppStatus.IdentityMismatch => "失败",
             _ => "成功"
@@ -586,11 +635,12 @@ public partial class MainWindow : Window
     private void SetUpgradeStatus(string status, string message, int? percent = null)
     {
         _rows[0] = _rows[0] with { Status = status, Message = message, Percent = percent ?? _rows[0].Percent };
-        RunStatus.Text = message;
+        RunStatusText = message;
     }
 
     private void BeginOperation(CancellationTokenSource cancellation, bool canCancel)
     {
+        AdvancedPopup.IsOpen = false;
         _cancellation = cancellation;
         RunButton.IsEnabled = ProfilePicker.IsEnabled = SerialPortPanel.IsEnabled = F103ProbePanel.IsEnabled = false;
         AutoDetectCheck.IsEnabled = false;
@@ -617,7 +667,7 @@ public partial class MainWindow : Window
     private void RefreshPorts()
     {
         string? selectedPort = PortPicker.SelectedItem as string;
-        ProbeStatus.Text = string.Empty;
+        ProbeStatusText = string.Empty;
         _refreshingPorts = true;
         try
         {
@@ -662,7 +712,10 @@ public partial class MainWindow : Window
         NodeCount.Text = $"{_rows.Count} 个模块";
         RunProgress.Maximum = _rows.Count;
         RunProgress.Value = 0;
-        RunStatus.Text = "等待开始";
+        RunStatusText = "等待开始";
+        ResetDashboard();
+        ElapsedLabel.Text = string.Empty;
+        RefreshUpgradeTarget();
     }
 
     private async void OnRun(object sender, RoutedEventArgs e)
@@ -684,10 +737,14 @@ public partial class MainWindow : Window
         {
             if (temporaryPlan)
                 FirmwareColumn.Visibility = Visibility.Collapsed;
-            ResizePlanColumns();
             LoadPlan(profile);
         }
-        RunStatus.Text = "正在模拟升级";
+        ProbeStatusText = string.Empty;
+        RunStatusText = "正在模拟升级";
+        ElapsedLabel.Text = string.Empty;
+        var clock = Stopwatch.StartNew();
+        StartDashboardClock(clock);
+        SetDashboardStatus("模拟中");
         AddLog($"开始模拟 · {profile.Name}");
 
         try
@@ -696,26 +753,30 @@ public partial class MainWindow : Window
             var progress = new Progress<UpgradeUpdate>(ApplyUpdate);
             var results = await runner.RunAsync(profile, progress, cancellation.Token);
             int succeeded = results.Values.Count(status => status == UpgradeStatus.Succeeded);
-            RunStatus.Text = cancellation.IsCancellationRequested
+            RunStatusText = cancellation.IsCancellationRequested
                 ? $"已取消 · {succeeded}/{results.Count} 个模块成功"
                 : $"模拟结束 · {succeeded}/{results.Count} 个模块成功";
-            AddLog(RunStatus.Text);
+            SetDashboardStatus(cancellation.IsCancellationRequested ? "已取消" :
+                succeeded == results.Count ? "模拟完成" : "模拟失败");
+            AddLog(RunStatusText);
         }
         finally
         {
+            StopDashboardClock();
+            ElapsedLabel.Text = $"本次耗时 {clock.Elapsed.TotalSeconds:F1} s";
             if (temporaryPlan)
             {
                 _rows.Clear();
                 _rowIndexes.Clear();
                 NodeCount.Text = "0 个模块";
                 FirmwareColumn.Visibility = Visibility.Visible;
-                ResizePlanColumns();
             }
+            RefreshUpgradeTarget();
             FinishOperation();
             if (restartDiscovery && !_closeWhenIdle)
             {
                 if (_device is null)
-                    _handshakePort = null;
+                    _handshakeConnection = null;
                 UpdateAutomaticHandshake();
             }
         }
@@ -738,6 +799,7 @@ public partial class MainWindow : Window
         AddLog($"{update.NodeId} · {update.Message}", update.Status == UpgradeStatus.Failed ? "ERROR" : "INFO");
         if (update.Status is not (UpgradeStatus.Pending or UpgradeStatus.Running))
             RunProgress.Value += 1;
+        RefreshUpgradeTarget();
     }
 
     private void OnCancel(object sender, RoutedEventArgs e)
@@ -748,8 +810,8 @@ public partial class MainWindow : Window
         else if (CancelAutomaticHandshake())
         {
             PlanGrid.SelectedIndex = -1;
-            HandshakeStatus.Text = "自动握手已取消。可点击「识别仪器」重新开始。";
-            AddLog(HandshakeStatus.Text, "WARN");
+            HandshakeStatusText = "自动握手已取消。可点击「识别仪器」重新开始。";
+            AddLog(HandshakeStatusText, "WARN");
         }
     }
 
@@ -772,10 +834,15 @@ public partial class MainWindow : Window
     private sealed record SerialOutcome(string Message, F103AppLaunchResult? Launch = null, F103BootInfo? BootInfo = null);
 
     private sealed record PlanRow(int Number, string Route, string Chip, string Link, string Status, string Message,
-        InstrumentModule? Module = null, string? ImagePath = null, string VersionLabel = "—", int Percent = 0)
+        InstrumentModule? Module = null, string? ImagePath = null, string VersionLabel = "—", int Percent = 0,
+        Version? TargetVersion = null)
     {
-        public string ProgressLabel => Percent > 0 || Status == "进行中" ? $"{Percent}%" : "—";
+        public string ProgressLabel => $"{Percent}%";
+        public System.Windows.Media.Brush StatusInk => StatusColors.For(Status).Ink;
+        public System.Windows.Media.Brush StatusSurface => StatusColors.For(Status).Surface;
+        public System.Windows.Media.Brush ProgressInk => StatusColors.For(Status).Progress;
         public string FirmwareLabel => ImagePath is string path ? Path.GetFileName(path)
             : Module is not null ? $"请选择 {Module.FirmwareName}" : string.Empty;
+        public string FirmwareTooltip => ImagePath ?? FirmwareLabel;
     }
 }

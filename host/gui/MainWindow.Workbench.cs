@@ -1,8 +1,11 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using Stm32Ota.Core;
 
@@ -12,9 +15,41 @@ public partial class MainWindow
 {
     private static readonly string[] StepLabels = ["选择固件", "预检镜像", "写入与校验", "确认结果"];
     private readonly ObservableCollection<LogLine> _logLines = [];
+    private readonly DispatcherTimer _dashboardTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private Stopwatch? _dashboardClock;
     private int _workflowStep;
     private bool _workflowCompleted;
+    private bool _workflowFailed;
     private bool _appStartAcknowledged;
+    private string _probeStatus = string.Empty;
+    private string _handshakeStatus = string.Empty;
+    private string _runStatus = "等待开始";
+
+    private string ProbeStatusText
+    {
+        get => _probeStatus;
+        set { _probeStatus = value; RefreshFooter(); }
+    }
+
+    private string HandshakeStatusText
+    {
+        get => _handshakeStatus;
+        set { _handshakeStatus = value; RefreshFooter(); }
+    }
+
+    private string RunStatusText
+    {
+        get => _runStatus;
+        set { _runStatus = value; RefreshFooter(); }
+    }
+
+    private void RefreshFooter()
+    {
+        RunStatus.Text = !string.IsNullOrEmpty(_probeStatus) ? _probeStatus :
+            _runStatus != "等待开始" || string.IsNullOrEmpty(_handshakeStatus) ? _runStatus : _handshakeStatus;
+        RunStatus.ToolTip = string.Join('\n', new[] { RunStatus.Text, _handshakeStatus }
+            .Where(text => !string.IsNullOrEmpty(text)).Distinct(StringComparer.Ordinal));
+    }
 
     private void InitializeWorkbench()
     {
@@ -22,7 +57,11 @@ public partial class MainWindow
         AutoDetectCheck.Checked += OnAutoDetectChanged;
         AutoDetectCheck.Unchecked += OnAutoDetectChanged;
         AutoScrollCheck.Checked += (_, _) => ScrollLog();
+        RunProgress.ValueChanged += (_, _) => RefreshDashboardPercent();
+        _dashboardTimer.Tick += (_, _) => RefreshDashboardTime();
         SetWorkflowStep(1);
+        SetDashboardStatus("等待升级");
+        RefreshDashboardPercent();
     }
 
     private void OnNavigate(object sender, RoutedEventArgs e)
@@ -47,75 +86,133 @@ public partial class MainWindow
         if (AutoDetectCheck.IsChecked == true)
         {
             if (_device is null)
-                _handshakePort = null;
+                _handshakeConnection = null;
             UpdateAutomaticHandshake();
         }
         else if (CancelAutomaticHandshake())
         {
-            HandshakeStatus.Text = "自动识别已暂停";
+            HandshakeStatusText = "自动识别已暂停";
         }
     }
 
-    private void SetWorkflowStep(int activeStep, bool completed = false)
+    private void SetWorkflowStep(int activeStep, bool completed = false, bool failed = false)
     {
-        if (_workflowStep == activeStep && _workflowCompleted == completed)
+        if (_workflowStep == activeStep && _workflowCompleted == completed && _workflowFailed == failed)
             return;
 
         _workflowStep = activeStep;
         _workflowCompleted = completed;
+        _workflowFailed = failed;
         WorkflowSteps.ItemsSource = StepLabels.Select((label, index) =>
         {
             int number = index + 1;
             bool done = number < activeStep || completed;
             bool active = number == activeStep && !done;
+            if (active && failed)
+                return new WorkflowStage(number, label, "#FCE9E7", "#DC2626", "#FFFFFF", "#A72020");
             return new WorkflowStage(number, label,
                 done ? "#EAF6EE" : active ? "#E9F1FF" : "#F2F5F9",
-                done ? "#208848" : active ? "#195FD5" : "#DCE5F0",
+                done ? "#15803D" : active ? "#0866E8" : "#DCE5F0",
                 done || active ? "#FFFFFF" : "#4C6281",
                 done ? "#196839" : active ? "#174EAF" : "#53647D");
         }).ToArray();
     }
 
-    private void OnPlanGridSizeChanged(object sender, SizeChangedEventArgs e)
+    private void OnConnectionSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (e.WidthChanged)
-            ResizePlanColumns();
+        bool wrap = SerialPortPanel.Visibility == Visibility.Visible && e.NewSize.Width < 1030;
+        ConnectionActions.Margin = new Thickness(0, wrap ? 3 : 20, 0, 3);
     }
 
-    private void ResizePlanColumns()
+    private void OnWorkflowSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (RouteColumn is null || FirmwareColumn is null || PlanGrid.ActualWidth <= 0)
-            return;
+        bool wrap = e.NewSize.Width < 1000;
+        Grid.SetColumnSpan(WorkflowStages, wrap ? 2 : 1);
+        Grid.SetColumnSpan(WorkflowActions, wrap ? 2 : 1);
+        Grid.SetColumn(WorkflowActions, wrap ? 0 : 1);
+        Grid.SetRow(WorkflowActions, wrap ? 1 : 0);
+        WorkflowActions.Margin = wrap ? new Thickness(0, 7, 0, 0) : new Thickness(0);
+    }
 
-        double fixedWidth = PlanGrid.Columns.Where(column => column != RouteColumn && column != FirmwareColumn &&
-            column.Visibility == Visibility.Visible).Sum(column => column.Width.Value);
-        double available = PlanGrid.ActualWidth - fixedWidth - SystemParameters.VerticalScrollBarWidth - 4;
-        if (FirmwareColumn.Visibility == Visibility.Visible)
-        {
-            double module = Math.Max(105, available * .51);
-            RouteColumn.Width = module;
-            FirmwareColumn.Width = Math.Max(95, available - module);
-        }
-        else
-        {
-            RouteColumn.Width = Math.Max(170, available);
-        }
+    private void OnTargetSummarySizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        bool compact = e.NewSize.Width < 850;
+        TargetName.FontSize = compact ? 22 : 26;
+        TargetIcon.Width = TargetIcon.Height = compact ? 32 : 40;
+        TargetIcon.Visibility = e.NewSize.Width < 690 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OnAuxiliarySizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        bool stack = e.NewSize.Width < 725;
+        Grid.SetColumnSpan(LogCard, stack ? 3 : 1);
+        Grid.SetColumnSpan(DeviceCard, stack ? 3 : 1);
+        Grid.SetColumn(DeviceCard, stack ? 0 : 2);
+        Grid.SetRow(DeviceCard, stack ? 1 : 0);
+    }
+
+    private void OnAdvancedOptions(object sender, RoutedEventArgs e) => AdvancedPopup.IsOpen = !AdvancedPopup.IsOpen;
+
+    private void OnAdvancedOpened(object? sender, EventArgs e) => WaitButton.Focus();
+
+    private void OnAdvancedKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape)
+            return;
+        AdvancedPopup.IsOpen = false;
+        AdvancedButton.Focus();
+        e.Handled = true;
+    }
+
+    private void RefreshDashboardPercent()
+    {
+        double percent = RunProgress.Maximum > 0 ? 100 * RunProgress.Value / RunProgress.Maximum : 0;
+        DashboardPercent.Text = $"{(int)percent}%";
+    }
+
+    private void StartDashboardClock(Stopwatch clock)
+    {
+        _dashboardClock = clock;
+        RefreshDashboardTime();
+        _dashboardTimer.Start();
+    }
+
+    private void StopDashboardClock()
+    {
+        _dashboardTimer.Stop();
+        _dashboardClock?.Stop();
+        RefreshDashboardTime();
+    }
+
+    private void ResetDashboard()
+    {
+        _dashboardTimer.Stop();
+        _dashboardClock = null;
+        RefreshDashboardTime();
+        SetDashboardStatus("等待升级");
+    }
+
+    private void RefreshDashboardTime()
+    {
+        DashboardTime.Text = _dashboardClock is Stopwatch clock ? $"耗时 {clock.Elapsed.TotalSeconds:F1} s" : "—";
+    }
+
+    private void SetDashboardStatus(string status)
+    {
+        StatusColors colors = StatusColors.For(status);
+        DashboardStatus.Text = status;
+        DashboardStatus.Foreground = colors.Ink;
+        DashboardStatusBadge.Background = colors.Surface;
+        DashboardProgress.Foreground = RunProgress.Foreground = colors.Progress;
     }
 
     private void RefreshFirmwareSummary()
     {
+        RefreshUpgradeTarget();
         PlanRow[] modules = _rows.Where(row => row.Module is not null).ToArray();
         if (modules.Length == 1 && modules[0].ImagePath is string path)
         {
-            FirmwareSummary.Text = Path.GetFileName(path);
-            try
-            {
-                FirmwareSummary.Text += $" · {new FileInfo(path).Length / 1024.0:F1} KiB";
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                // Keep the selected filename visible so the user can replace an unavailable file.
-            }
+            FirmwareSummary.Text = DescribeImage(path);
             FirmwareSummary.ToolTip = path;
             return;
         }
@@ -126,8 +223,43 @@ public partial class MainWindow
             : $"已分配 {modules.Count(row => row.ImagePath is not null)} / {modules.Length} 个固件";
     }
 
+    private void RefreshUpgradeTarget()
+    {
+        PlanRow? active = _cancellation is not null
+            ? _rows.FirstOrDefault(row => row.Status is "进行中" or "写入中" or "校验中" or "待确认")
+            : null;
+        PlanRow? row = active
+            ?? PlanGrid.SelectedItem as PlanRow
+            ?? (_rows.Count == 1 ? _rows[0] : null);
+        ProductProfile? profile = ProfilePicker.SelectedItem as ProductProfile;
+        F103DetectedDevice? device = _device;
+
+        TargetName.Text = _instrument?.Model ?? (device is not null ? device.Board.GetDisplayName() : profile?.Name) ?? "待识别";
+        TargetChip.Text = row?.Chip ?? (device is not null ? "STM32F103" : profile?.Root.Chip) ?? "—";
+        TargetModule.Text = row?.Route ?? (device is not null ? $"{device.Board.GetDisplayName()} · {device.NodeId}" : "—");
+        Version? current = row?.Module is InstrumentModule module && module.Address != device?.NodeId ? null : device?.AppVersion;
+        TargetVersionCaption.Text = row?.TargetVersion is not null ? "目标固件版本" : "当前 APP 版本";
+        TargetVersion.Text = (row?.TargetVersion ?? current)?.ToString() ?? "未识别";
+        TargetImage.Text = row?.ImagePath is string path ? DescribeImage(path) : "—";
+        TargetImage.ToolTip = row?.ImagePath;
+    }
+
+    private static string DescribeImage(string path)
+    {
+        string fileName = Path.GetFileName(path);
+        try
+        {
+            return $"{fileName} · {new FileInfo(path).Length / 1024.0:F1} KiB";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return fileName;
+        }
+    }
+
     private void RefreshDeviceDetails(F103DetectedDevice? device)
     {
+        RefreshUpgradeTarget();
         SideMode.Text = device is null ? ModeLabel.Text : $"{PortPicker.SelectedItem} · {ModeLabel.Text}";
         RefreshConnectionStatus(device);
         string mode = device is null ? "—" : _appStartAcknowledged ? "APP 启动待确认"
@@ -135,10 +267,10 @@ public partial class MainWindow
         DeviceDetails.ItemsSource = new[]
         {
             new DetailLine("芯片", device is null ? "—" : "STM32F103"),
-            new DetailLine("设备状态", mode),
-            new DetailLine("Bootloader", device?.BootInfo?.BootloaderVersion.ToString() ?? "—"),
             new DetailLine("APP 版本", device?.AppVersion?.ToString() ?? "—"),
+            new DetailLine("设备状态", mode),
             new DetailLine("Flash 容量", device?.BootInfo is F103BootInfo info ? $"{info.FlashKiB} KiB" : "—"),
+            new DetailLine("Bootloader", device?.BootInfo?.BootloaderVersion.ToString() ?? "—"),
             new DetailLine("设备 UID", device?.Uid ?? "—")
         };
     }
@@ -200,4 +332,30 @@ public partial class MainWindow
     private sealed record WorkflowStage(int Number, string Label, string Surface, string Chip, string ChipText, string Ink);
     private sealed record DetailLine(string Label, string Value);
     private sealed record LogLine(string Time, string Level, string Message, string Brush);
+
+    private sealed record StatusColors(Brush Ink, Brush Surface, Brush Progress)
+    {
+        private static readonly Brush Blue = Freeze("#0866E8");
+        private static readonly StatusColors Waiting = new(Freeze("#586A80"), Freeze("#E8EEF5"), Blue);
+        private static readonly StatusColors Active = new(Freeze("#1557AA"), Freeze("#E6F0FF"), Blue);
+        private static readonly StatusColors Succeeded = new(Freeze("#15803D"), Freeze("#DEF4E5"), Freeze("#15803D"));
+        private static readonly StatusColors Failed = new(Freeze("#B42323"), Freeze("#FCE9E7"), Freeze("#DC2626"));
+        private static readonly StatusColors Attention = new(Freeze("#965A10"), Freeze("#FFF0D8"), Freeze("#C38326"));
+
+        public static StatusColors For(string status) => status switch
+        {
+            "升级成功" or "模拟完成" or "成功" or "已运行" => Succeeded,
+            "升级失败" or "模拟失败" or "失败" => Failed,
+            "升级中" or "模拟中" or "进行中" or "写入中" or "校验中" => Active,
+            "已写入" or "待确认" or "已取消" or "暂缓" => Attention,
+            _ => Waiting
+        };
+
+        private static Brush Freeze(string hex)
+        {
+            var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            brush.Freeze();
+            return brush;
+        }
+    }
 }

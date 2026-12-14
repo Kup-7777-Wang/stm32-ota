@@ -9,6 +9,9 @@ public sealed record F103DetectedDevice(BoardType Board, ushort NodeId, string U
 
 public static class F103SerialProbe
 {
+    public const int DefaultBaudRate = 115200;
+    public const int PumpRs485BaudRate = 9600;
+
     private const int ReadTimeoutMs = 2000;
     private const int FlashOperationTimeoutMs = 20000;
     private const int BootloaderWaitMs = 30000;
@@ -19,7 +22,7 @@ public static class F103SerialProbe
     private static readonly Version FirstWritableBootloader = new(0, 6, 0);
     private static readonly Version FirstRunnableBootloader = new(0, 7, 0);
 
-    public static string Check(string portName) => Exchange(portName, port =>
+    public static string Check(string portName) => Exchange(portName, DefaultBaudRate, port =>
     {
         port.Write("?");
         string reply = port.ReadLine();
@@ -28,20 +31,23 @@ public static class F103SerialProbe
         return reply;
     });
 
-    public static F103BootInfo ReadInfo(string portName) => Exchange(portName, port =>
+    public static F103BootInfo ReadInfo(string portName, int baudRate = DefaultBaudRate) => Exchange(portName, baudRate, port =>
     {
         byte sequence = (byte)Random.Shared.Next(256);
         byte[] reply = ExchangeFrame(port, BootInfoFrame.CreateRequest(sequence), BootInfoFrame.ReplySize);
         return BootInfoFrame.ParseReply(reply, sequence);
     });
 
-    public static F103DeviceIdentity Identify(string portName) => Exchange(portName, ReadIdentity);
+    public static F103DeviceIdentity Identify(string portName, int baudRate = DefaultBaudRate) =>
+        Exchange(portName, baudRate, ReadIdentity);
 
-    public static F103BootInfo WaitForBootloader(string portName, CancellationToken cancellationToken) =>
-        Exchange(portName, port => WaitForBootloader(port, cancellationToken));
+    public static F103BootInfo WaitForBootloader(string portName, CancellationToken cancellationToken,
+        int baudRate = DefaultBaudRate) =>
+        Exchange(portName, baudRate, port => WaitForBootloader(port, cancellationToken));
 
-    public static F103DetectedDevice DiscoverDevice(string portName, CancellationToken cancellationToken) =>
-        Exchange(portName, port =>
+    public static F103DetectedDevice DiscoverDevice(string portName, CancellationToken cancellationToken,
+        int baudRate = DefaultBaudRate) =>
+        Exchange(portName, baudRate, port =>
         {
             while (true)
             {
@@ -60,18 +66,18 @@ public static class F103SerialProbe
         });
 
     public static F103DeviceIdentity CaptureBootloader(string portName, BoardType expectedBoard, ushort expectedNode,
-        CancellationToken cancellationToken, string? expectedUid = null)
+        CancellationToken cancellationToken, string? expectedUid = null, int baudRate = DefaultBaudRate)
     {
         ValidateBoard(expectedBoard);
-        return Exchange(portName, port =>
+        return Exchange(portName, baudRate, port =>
             CaptureBootloader(port, expectedBoard, expectedNode, cancellationToken, null, expectedUid));
     }
 
     public static F103ImageInfo RunApp(string portName, BoardType expectedBoard, ushort? expectedNode = null,
-        string? expectedUid = null)
+        string? expectedUid = null, int baudRate = DefaultBaudRate)
     {
         ValidateBoard(expectedBoard);
-        return Exchange(portName, port =>
+        return Exchange(portName, baudRate, port =>
         {
             ReadRunnableTarget(port, expectedBoard, expectedNode, expectedUid);
             return RunAttachedApp(port);
@@ -79,10 +85,10 @@ public static class F103SerialProbe
     }
 
     public static F103AppLaunchResult RunAppAndConfirm(string portName, BoardType expectedBoard, ushort expectedNode,
-        string expectedUid, CancellationToken cancellationToken, Action? appAcknowledged = null)
+        string expectedUid, CancellationToken cancellationToken, Action? appAcknowledged = null, int baudRate = DefaultBaudRate)
     {
         ValidateBoard(expectedBoard);
-        return Exchange(portName, port =>
+        return Exchange(portName, baudRate, port =>
         {
             F103DeviceIdentity target = ReadRunnableTarget(port, expectedBoard, expectedNode, expectedUid);
             cancellationToken.ThrowIfCancellationRequested();
@@ -93,12 +99,12 @@ public static class F103SerialProbe
     }
 
     public static F103ImageCheckResult CheckImage(string portName, BoardType expectedBoard, string path,
-        ushort? expectedNode = null, string? expectedUid = null)
+        ushort? expectedNode = null, string? expectedUid = null, int baudRate = DefaultBaudRate)
     {
         ValidateBoard(expectedBoard);
         F103ImageInfo image = F103ImageInfo.Read(path);
         F103FirmwareManifest.ReadExpectedVersion(path, expectedBoard, image);
-        return Exchange(portName, port =>
+        return Exchange(portName, baudRate, port =>
         {
             F103DeviceIdentity target = ReadTarget(port, expectedBoard);
             if (expectedNode is ushort node)
@@ -109,20 +115,22 @@ public static class F103SerialProbe
     }
 
     public static F103ImageCheckResult WriteImage(string portName, BoardType expectedBoard, string path,
-        Action<uint, uint> progress, CancellationToken cancellationToken) =>
+        Action<uint, uint> progress, CancellationToken cancellationToken, int baudRate = DefaultBaudRate) =>
         WriteImage(portName, expectedBoard, path, progress, cancellationToken,
-            waitForBootloader: false, runAfterWrite: false);
+            waitForBootloader: false, runAfterWrite: false, baudRate: baudRate);
 
     public static F103ImageCheckResult UpgradeImage(string portName, BoardType expectedBoard, string path,
         bool runAfterWrite, Action<uint, uint> progress, CancellationToken cancellationToken,
-        ushort? expectedNode = null, string? expectedUid = null, Action? appAcknowledged = null) =>
+        ushort? expectedNode = null, string? expectedUid = null, Action? appAcknowledged = null,
+        int baudRate = DefaultBaudRate) =>
         WriteImage(portName, expectedBoard, path, progress, cancellationToken,
             waitForBootloader: true, runAfterWrite: runAfterWrite, expectedNode: expectedNode, expectedUid: expectedUid,
-            appAcknowledged: appAcknowledged);
+            appAcknowledged: appAcknowledged, baudRate: baudRate);
 
     private static F103ImageCheckResult WriteImage(string portName, BoardType expectedBoard, string path,
         Action<uint, uint> progress, CancellationToken cancellationToken, bool waitForBootloader, bool runAfterWrite,
-        ushort? expectedNode = null, string? expectedUid = null, Action? appAcknowledged = null)
+        ushort? expectedNode = null, string? expectedUid = null, Action? appAcknowledged = null,
+        int baudRate = DefaultBaudRate)
     {
         ValidateBoard(expectedBoard);
         byte[] data = F103ImageInfo.ReadImage(path);
@@ -131,7 +139,7 @@ public static class F103SerialProbe
         Version? expectedVersion = F103FirmwareManifest.ReadExpectedVersion(path, expectedBoard, image);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return Exchange(portName, port =>
+        return Exchange(portName, baudRate, port =>
         {
             F103DeviceIdentity? attachedTarget = null;
             if (expectedNode is ushort node)
@@ -499,9 +507,9 @@ public static class F103SerialProbe
         }
     }
 
-    private static T Exchange<T>(string portName, Func<SerialPort, T> request)
+    private static T Exchange<T>(string portName, int baudRate, Func<SerialPort, T> request)
     {
-        using var port = new SerialPort(portName, 115200, Parity.None, 8, StopBits.One)
+        using var port = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
         {
             Handshake = Handshake.None,
             ReadTimeout = ReadTimeoutMs,
@@ -525,7 +533,7 @@ public static class F103SerialProbe
         }
         catch (TimeoutException error)
         {
-            throw new IOException($"{portName} 串口收发超时。请确认 F103 已运行对应的固件。", error);
+            throw new IOException($"{portName} · {baudRate} / 8N1 收发超时。请核对设备的串口参数和运行状态。", error);
         }
     }
 }
