@@ -1,0 +1,140 @@
+#include "boot_serial.h"
+#include "main.h"
+#include "usart.h"
+
+#define BOOT_SERIAL_QUEUE_SIZE 256U
+#define BOOT_SERIAL_GAP_MS 20U
+#define BOOT_SERIAL_GAP_FLAG 0x100U
+
+#define RS485_TX_LEVEL GPIO_PIN_SET
+#define RS485_RX_LEVEL GPIO_PIN_RESET
+
+typedef struct {
+    UART_HandleTypeDef *uart;
+    uint16_t queue[BOOT_SERIAL_QUEUE_SIZE];
+    volatile uint8_t head;
+    volatile uint8_t tail;
+    volatile uint8_t rx_lost;
+    volatile uint8_t tx_active;
+    uint8_t rx_byte;
+    uint32_t last_rx_tick;
+} BootSerialPort;
+
+/* The uint8_t positions wrap at the end of the 256-entry queues. */
+static BootSerialPort ports[BOOT_SERIAL_COUNT] = {
+    { .uart = &huart1 },
+    { .uart = &huart3 }
+};
+
+static BootSerialPort *find_port(UART_HandleTypeDef *uart)
+{
+    if (uart == &huart1) {
+        return &ports[BOOT_SERIAL_RS485];
+    }
+    if (uart == &huart3) {
+        return &ports[BOOT_SERIAL_DEBUG];
+    }
+    return 0;
+}
+
+static void arm_receive(BootSerialPort *port)
+{
+    if (HAL_UART_Receive_IT(port->uart, &port->rx_byte, 1U) != HAL_OK) {
+        port->rx_lost = 1U;
+    }
+}
+
+void BootSerial_Start(void)
+{
+    unsigned link;
+
+    HAL_GPIO_WritePin(USART1_EN_GPIO_Port, USART1_EN_Pin, RS485_RX_LEVEL);
+    for (link = 0U; link < BOOT_SERIAL_COUNT; ++link) {
+        __HAL_UART_CLEAR_OREFLAG(ports[link].uart);
+        arm_receive(&ports[link]);
+    }
+}
+
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *uart)
+{
+    BootSerialPort *port = find_port(uart);
+
+    /* Let the HAL error callback handle bytes received with a UART error. */
+    if (port == 0 || uart->ErrorCode != HAL_UART_ERROR_NONE) {
+        return;
+    }
+    if (port->tx_active == 0U && port->rx_lost == 0U) {
+        uint8_t head = port->head;
+        uint8_t next = (uint8_t)(head + 1U);
+
+        if (next != port->tail) {
+            uint32_t now = HAL_GetTick();
+            uint16_t event = port->rx_byte;
+            if ((now - port->last_rx_tick) >= BOOT_SERIAL_GAP_MS) {
+                event |= BOOT_SERIAL_GAP_FLAG;
+            }
+            port->last_rx_tick = now;
+            port->queue[head] = event;
+            port->head = next;
+        } else {
+            port->rx_lost = 1U;
+        }
+    }
+    arm_receive(port);
+}
+
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *uart)
+{
+    BootSerialPort *port = find_port(uart);
+
+    if (port != 0) {
+        port->rx_lost = 1U;
+        if (uart->RxState == HAL_UART_STATE_READY) {
+            __HAL_UART_CLEAR_OREFLAG(uart);
+            arm_receive(port);
+        }
+    }
+}
+
+BootSerialReadResult BootSerial_Read(BootSerialLink link, uint8_t *byte)
+{
+    BootSerialPort *port = &ports[link];
+    uint32_t irq_mask = __get_PRIMASK();
+    uint16_t event;
+    BootSerialReadResult result = BOOT_SERIAL_EMPTY;
+
+    __disable_irq();
+    if (port->rx_lost != 0U) {
+        /* Drop the incomplete stream before re-entering the frame parser. */
+        port->tail = port->head;
+        port->rx_lost = 0U;
+        result = BOOT_SERIAL_RX_LOST;
+    } else if (port->tail != port->head) {
+        event = port->queue[port->tail];
+        ++port->tail;
+        *byte = (uint8_t)event;
+        result = (event & BOOT_SERIAL_GAP_FLAG) != 0U ? BOOT_SERIAL_NEW_FRAME : BOOT_SERIAL_BYTE;
+    }
+    __set_PRIMASK(irq_mask);
+    return result;
+}
+
+HAL_StatusTypeDef BootSerial_Reply(BootSerialLink link, const uint8_t *data, uint16_t size)
+{
+    BootSerialPort *port = &ports[link];
+    uint32_t baud = port->uart->Init.BaudRate;
+    uint32_t timeout = 20U + (size * 10000U + baud - 1U) / baud;
+    HAL_StatusTypeDef status;
+
+    if (link == BOOT_SERIAL_RS485) {
+        port->tx_active = 1U;
+        HAL_GPIO_WritePin(USART1_EN_GPIO_Port, USART1_EN_Pin, RS485_TX_LEVEL);
+    }
+    /* HAL_UART_Transmit waits for TC, including the final stop bit. */
+    status = HAL_UART_Transmit(port->uart, data, size, timeout);
+    if (link == BOOT_SERIAL_RS485) {
+        HAL_GPIO_WritePin(USART1_EN_GPIO_Port, USART1_EN_Pin, RS485_RX_LEVEL);
+        port->tx_active = 0U;
+    }
+    return status;
+}

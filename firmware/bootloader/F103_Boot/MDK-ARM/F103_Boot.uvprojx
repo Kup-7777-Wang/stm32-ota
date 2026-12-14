@@ -398,6 +398,11 @@
               <FilePath>../Core/Src/boot_info.c</FilePath>
             </File>
             <File>
+              <FileName>boot_serial.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/boot_serial.c</FilePath>
+            </File>
+            <File>
               <FileName>boot_flash.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/boot_flash.c</FilePath>

@@ -79,8 +79,8 @@ static uint16_t write_device_info(uint8_t *output, uint8_t command, const BootDe
 
     write_le16(output, 0x0103U); /* Target type STM32F103. */
     output[2] = 0x01U; /* Bootloader mode. */
-    output[3] = 0U;   /* Bootloader version 0.8.0. */
-    output[4] = 8U;
+    output[3] = 0U;   /* Bootloader version 0.9.0. */
+    output[4] = 9U;
     output[5] = 0U;
     write_le16(output + 6U, device->flash_kib);
     if (command == INFO_REQUEST) {
@@ -138,9 +138,10 @@ static void write_image_check(uint8_t *output, const uint8_t *payload, const Boo
 }
 
 static uint16_t transfer_image(uint8_t command, const uint8_t *data, uint16_t size,
-                                const BootDeviceIdentity *device, BootUpgradeSession *session,
-                                uint8_t *reply)
+                               const BootDeviceIdentity *device, BootInfoSession *info,
+                               const BootInfoReceiver *source, uint8_t *reply)
 {
+    BootUpgradeSession *session = &info->upgrade;
     BootUpgradeImage image;
     uint32_t token;
     uint32_t capacity;
@@ -150,6 +151,15 @@ static uint16_t transfer_image(uint8_t command, const uint8_t *data, uint16_t si
         return 0U;
     }
     token = read_le32(data);
+
+    /* The active transfer and retries of its last token belong to one link. */
+    if (info->owner != source && (session->state == BOOT_UPGRADE_RECEIVING ||
+        (session->state == BOOT_UPGRADE_VERIFIED && session->image.token == token))) {
+        reply[0] = BOOT_UPGRADE_BUSY;
+        write_le32(reply + 1U, token);
+        write_le32(reply + 5U, 0U);
+        return TRANSFER_REPLY_SIZE;
+    }
 
     switch (command) {
     case BEGIN_IMAGE_REQUEST:
@@ -173,6 +183,9 @@ static uint16_t transfer_image(uint8_t command, const uint8_t *data, uint16_t si
         status = (uint8_t)check_image(data + 4U, device, image.size, capacity);
         if (status == CHECK_IMAGE_OK) {
             status = (uint8_t)BootUpgrade_Begin(session, &image);
+            if (status == BOOT_UPGRADE_OK) {
+                info->owner = source;
+            }
         }
         break;
     case IMAGE_DATA_REQUEST:
@@ -188,6 +201,9 @@ static uint16_t transfer_image(uint8_t command, const uint8_t *data, uint16_t si
         }
         status = (uint8_t)(command == END_IMAGE_REQUEST ? BootUpgrade_End(session, token)
                                                        : BootUpgrade_Abort(session, token));
+        if (command == ABORT_IMAGE_REQUEST && status == BOOT_UPGRADE_OK) {
+            info->owner = 0;
+        }
         break;
     default:
         return 0U;
@@ -199,7 +215,7 @@ static uint16_t transfer_image(uint8_t command, const uint8_t *data, uint16_t si
     return TRANSFER_REPLY_SIZE;
 }
 
-uint16_t BootInfo_ReceiveByte(BootInfoReceiver *receiver, uint8_t byte,
+uint16_t BootInfo_ReceiveByte(BootInfoReceiver *receiver, BootInfoSession *session, uint8_t byte,
                               const BootDeviceIdentity *device,
                               uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE])
 {
@@ -208,7 +224,7 @@ uint16_t BootInfo_ReceiveByte(BootInfoReceiver *receiver, uint8_t byte,
     uint16_t frame_size;
     uint8_t command;
 
-    if (receiver->count == 0U && byte == '?') {
+    if (receiver->allow_text_probe != 0U && receiver->count == 0U && byte == '?') {
         memcpy(reply, probe_reply, sizeof(probe_reply) - 1U);
         return (uint16_t)(sizeof(probe_reply) - 1U);
     }
@@ -258,13 +274,14 @@ uint16_t BootInfo_ReceiveByte(BootInfoReceiver *receiver, uint8_t byte,
         payload_size = CHECK_IMAGE_REPLY_SIZE;
         break;
     case RUN_APP_REQUEST: {
-        BootRecordInfo image;
+        BootRecordInfo image = {0};
         BootAppStatus status;
 
         if (payload_size != 0U) {
             return 0U;
         }
-        status = BootApp_Validate(&image);
+        status = session->upgrade.state == BOOT_UPGRADE_RECEIVING ? BOOT_APP_NO_RECORD
+                                                                 : BootApp_Validate(&image);
         reply[HEADER_SIZE] = (uint8_t)status;
         write_le32(reply + HEADER_SIZE + 1U, image.image_size);
         write_le32(reply + HEADER_SIZE + 5U, image.image_crc32);
@@ -274,13 +291,18 @@ uint16_t BootInfo_ReceiveByte(BootInfoReceiver *receiver, uint8_t byte,
         }
         break;
     }
-    default:
+    case BEGIN_IMAGE_REQUEST:
+    case IMAGE_DATA_REQUEST:
+    case END_IMAGE_REQUEST:
+    case ABORT_IMAGE_REQUEST:
         payload_size = transfer_image(command, receiver->bytes + HEADER_SIZE, payload_size,
-                                      device, &receiver->upgrade, reply + HEADER_SIZE);
+                                      device, session, receiver, reply + HEADER_SIZE);
         if (payload_size == 0U) {
             return 0U;
         }
         break;
+    default:
+        return 0U;
     }
 
     reply[0] = FRAME_START_1;

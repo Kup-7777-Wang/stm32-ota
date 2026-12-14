@@ -55,10 +55,15 @@ typedef struct {
     uint8_t bytes[BOOT_INFO_MAX_REQUEST_SIZE];
     uint8_t count;
     uint8_t run_requested;
-    BootUpgradeSession upgrade;
+    uint8_t allow_text_probe;
 } BootInfoReceiver;
 
-uint16_t BootInfo_ReceiveByte(BootInfoReceiver *receiver, uint8_t byte,
+typedef struct {
+    BootUpgradeSession upgrade;
+    const BootInfoReceiver *owner;
+} BootInfoSession;
+
+uint16_t BootInfo_ReceiveByte(BootInfoReceiver *receiver, BootInfoSession *session, uint8_t byte,
                               const BootDeviceIdentity *device,
                               uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE]);
 

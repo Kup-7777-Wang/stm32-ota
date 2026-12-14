@@ -327,6 +327,7 @@ static void test_invalid_vectors(void)
 static void test_run_app_frame(void)
 {
     BootInfoReceiver receiver;
+    BootInfoSession session = {0};
     BootDeviceIdentity device;
     BootRecordInfo info;
     uint8_t image[IMAGE_SIZE];
@@ -363,7 +364,7 @@ static void test_run_app_frame(void)
     printf("        request: A5 5A 01 15 42 00 00 %02X %02X\n", request[7], request[8]);
 
     for (index = 0U; index < sizeof(request); ++index) {
-        reply_size = BootInfo_ReceiveByte(&receiver, request[index], &device, reply);
+        reply_size = BootInfo_ReceiveByte(&receiver, &session, request[index], &device, reply);
     }
     printf("        reply:  ");
     for (index = 0U; index < reply_size; ++index) {
@@ -388,10 +389,99 @@ static void test_run_app_frame(void)
     memset(&receiver, 0, sizeof(receiver));
     reply_size = 0U;
     for (index = 0U; index < sizeof(request); ++index) {
-        reply_size = BootInfo_ReceiveByte(&receiver, request[index], &device, reply);
+        reply_size = BootInfo_ReceiveByte(&receiver, &session, request[index], &device, reply);
     }
     check(reply_size == 18U && reply[7] == 17U, "reply reports CRC failure status 17");
     check(receiver.run_requested == 0U, "no boot request on failure");
+}
+
+static uint16_t send_frame(BootInfoReceiver *receiver, BootInfoSession *session,
+                           const BootDeviceIdentity *device, uint8_t command,
+                           const uint8_t *payload, uint16_t size, uint8_t *reply)
+{
+    uint8_t frame[BOOT_INFO_MAX_REQUEST_SIZE] = {0xA5U, 0x5AU, 0x01U, 0U, 1U};
+    uint16_t crc;
+    uint16_t length = 0U;
+    uint16_t index;
+
+    frame[3] = command;
+    frame[5] = (uint8_t)size;
+    if (size != 0U) {
+        memcpy(frame + 7U, payload, size);
+    }
+    crc = crc16_ccitt(frame + 2U, 5U + size);
+    frame[7U + size] = (uint8_t)crc;
+    frame[8U + size] = (uint8_t)(crc >> 8);
+    for (index = 0U; index < 9U + size; ++index) {
+        length = BootInfo_ReceiveByte(receiver, session, frame[index], device, reply);
+    }
+    return length;
+}
+
+static void test_dual_link_upgrade(void)
+{
+    BootInfoReceiver rs485 = {0};
+    BootInfoReceiver debug = {0};
+    BootInfoSession session = {0};
+    BootDeviceIdentity device = {256U, 0x7FFFU, 3U, 103U, {0}, 16U};
+    uint8_t image[BOOT_UPGRADE_BLOCK_SIZE];
+    uint8_t begin[40] = {0};
+    uint8_t data[8U + BOOT_UPGRADE_BLOCK_SIZE] = {0};
+    uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE];
+
+    printf("[9] Shared Flash session with independent UART parsers\n");
+    check(mock_flash_reset(), "mock Flash reset");
+    build_image(image, sizeof(image), APP_SP, APP_RESET, 9U);
+    debug.allow_text_probe = 1U;
+    check(BootInfo_ReceiveByte(&rs485, &session, '?', &device, reply) == 0U,
+          "RS485 ignores text probe");
+    check(BootInfo_ReceiveByte(&debug, &session, '?', &device, reply) == 14U,
+          "debug UART still accepts text probe");
+    BootInfo_ReceiveByte(&debug, &session, 0xA5U, &device, reply);
+    check(send_frame(&rs485, &session, &device, 0x03U, 0, 0U, reply) == 37U &&
+          reply[33] == 16U && debug.count == 1U, "board identity and independent frame buffers");
+    debug.count = 0U;
+
+    store_le32(begin, TOKEN_A);
+    begin[4] = 16U;
+    begin[6] = 103U;
+    store_le32(begin + 20U, sizeof(image));
+    store_le32(begin + 24U, crc32_iso(image, sizeof(image)));
+    store_le32(begin + 28U, APP_SP);
+    store_le32(begin + 32U, APP_RESET);
+    store_le32(begin + 36U, BOOT_FLASH_IMAGE_START);
+    check(send_frame(&rs485, &session, &device, 0x11U, begin, sizeof(begin), reply) == 18U &&
+          reply[7] == BOOT_UPGRADE_OK && session.owner == &rs485, "RS485 claims BEGIN");
+    check(send_frame(&debug, &session, &device, 0x11U, begin, sizeof(begin), reply) == 18U &&
+          reply[7] == BOOT_UPGRADE_BUSY, "same-token BEGIN from debug is busy");
+    check(send_frame(&debug, &session, &device, 0x14U, begin, 4U, reply) == 18U &&
+          reply[7] == BOOT_UPGRADE_BUSY, "other UART cannot abort");
+    check(send_frame(&debug, &session, &device, 0x15U, 0, 0U, reply) == 18U &&
+          reply[7] == BOOT_APP_NO_RECORD && debug.run_requested == 0U,
+          "RUN_APP cannot interrupt an active transfer");
+
+    store_le32(data, TOKEN_A);
+    memcpy(data + 8U, image, sizeof(image));
+    check(send_frame(&debug, &session, &device, 0x12U, data, sizeof(data), reply) == 18U &&
+          reply[7] == BOOT_UPGRADE_BUSY && session.upgrade.offset == 0U,
+          "other UART cannot write data");
+    check(send_frame(&rs485, &session, &device, 0x12U, data, sizeof(data), reply) == 18U &&
+          reply[7] == BOOT_UPGRADE_OK && session.upgrade.offset == sizeof(image),
+          "owner writes data");
+    check(send_frame(&debug, &session, &device, 0x13U, begin, 4U, reply) == 18U &&
+          reply[7] == BOOT_UPGRADE_BUSY, "other UART cannot commit");
+    check(send_frame(&rs485, &session, &device, 0x13U, begin, 4U, reply) == 18U &&
+          reply[7] == BOOT_UPGRADE_OK, "owner commits");
+    check(send_frame(&rs485, &session, &device, 0x13U, begin, 4U, reply) == 18U &&
+          reply[7] == BOOT_UPGRADE_OK, "owner can retry END after commit");
+    check(send_frame(&rs485, &session, &device, 0x15U, 0, 0U, reply) == 18U &&
+          reply[7] == BOOT_APP_OK && rs485.run_requested != 0U, "RUN_APP after commit");
+
+    store_le32(begin, TOKEN_B);
+    check(send_frame(&debug, &session, &device, 0x11U, begin, sizeof(begin), reply) == 18U &&
+          reply[7] == BOOT_UPGRADE_OK && session.owner == &debug, "debug claims new token");
+    check(send_frame(&debug, &session, &device, 0x14U, begin, 4U, reply) == 18U &&
+          reply[7] == BOOT_UPGRADE_OK && session.owner == 0, "owner abort releases link");
 }
 
 static void test_boot_flag(void)
@@ -427,6 +517,7 @@ int main(void)
     test_invalid_vectors();
     test_run_app_frame();
     test_boot_flag();
+    test_dual_link_upgrade();
 
     printf("\n%s (%d failure(s))\n", g_failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
