@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Ports;
 
@@ -6,6 +7,13 @@ namespace Stm32Ota.Core;
 public static class F103SerialProbe
 {
     private const int ReadTimeoutMs = 2000;
+    private const int FlashOperationTimeoutMs = 20000;
+    private const int BootloaderWaitMs = 30000;
+    private const int BootloaderPollMs = 300;
+    private const uint ImageStart = 0x08010800;
+    private const uint ImageCapacity = 0x2F800;
+    private static readonly Version FirstWritableBootloader = new(0, 6, 0);
+    private static readonly Version FirstRunnableBootloader = new(0, 7, 0);
 
     public static string Check(string portName) => Exchange(portName, port =>
     {
@@ -19,24 +27,378 @@ public static class F103SerialProbe
     public static F103BootInfo ReadInfo(string portName) => Exchange(portName, port =>
     {
         byte sequence = (byte)Random.Shared.Next(256);
-        byte[] request = BootInfoFrame.CreateRequest(sequence);
+        byte[] reply = ExchangeFrame(port, BootInfoFrame.CreateRequest(sequence), BootInfoFrame.ReplySize);
+        return BootInfoFrame.ParseReply(reply, sequence);
+    });
+
+    public static F103DeviceIdentity Identify(string portName) => Exchange(portName, ReadIdentity);
+
+    public static F103BootInfo WaitForBootloader(string portName, CancellationToken cancellationToken) =>
+        Exchange(portName, port => WaitForBootloader(port, cancellationToken));
+
+    public static F103DeviceIdentity CaptureBootloader(string portName, BoardType expectedBoard, ushort expectedNode,
+        CancellationToken cancellationToken)
+    {
+        ValidateBoard(expectedBoard);
+        return Exchange(portName, port => CaptureBootloader(port, expectedBoard, expectedNode, cancellationToken, null));
+    }
+
+    public static F103ImageInfo RunApp(string portName, BoardType expectedBoard, ushort? expectedNode = null)
+    {
+        ValidateBoard(expectedBoard);
+        return Exchange(portName, port =>
+        {
+            F103DeviceIdentity target = ReadTarget(port, expectedBoard);
+            if (expectedNode is ushort node)
+                ValidateUpgradeTarget(expectedBoard, node, target.Board, target.NodeId);
+            ValidateRunSupport(target);
+            return RunAttachedApp(port);
+        });
+    }
+
+    public static F103ImageCheckResult CheckImage(string portName, BoardType expectedBoard, string path)
+    {
+        ValidateBoard(expectedBoard);
+        F103ImageInfo image = F103ImageInfo.Read(path);
+        return Exchange(portName, port => CheckAttachedImage(port, expectedBoard, image));
+    }
+
+    public static F103ImageCheckResult WriteImage(string portName, BoardType expectedBoard, string path,
+        Action<uint, uint> progress, CancellationToken cancellationToken) =>
+        WriteImage(portName, expectedBoard, path, progress, cancellationToken,
+            waitForBootloader: false, runAfterWrite: false);
+
+    public static F103ImageCheckResult UpgradeImage(string portName, BoardType expectedBoard, string path,
+        bool runAfterWrite, Action<uint, uint> progress, CancellationToken cancellationToken,
+        ushort? expectedNode = null) =>
+        WriteImage(portName, expectedBoard, path, progress, cancellationToken,
+            waitForBootloader: true, runAfterWrite: runAfterWrite, expectedNode: expectedNode);
+
+    private static F103ImageCheckResult WriteImage(string portName, BoardType expectedBoard, string path,
+        Action<uint, uint> progress, CancellationToken cancellationToken, bool waitForBootloader, bool runAfterWrite,
+        ushort? expectedNode = null)
+    {
+        ValidateBoard(expectedBoard);
+        byte[] data = F103ImageInfo.ReadImage(path);
+        ValidateVectors(data);
+        F103ImageInfo image = F103ImageInfo.Calculate(data);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return Exchange(portName, port =>
+        {
+            F103DeviceIdentity? attachedTarget = null;
+            if (expectedNode is ushort node)
+                attachedTarget = CaptureBootloader(port, expectedBoard, node, cancellationToken, BootloaderWaitMs);
+            else if (waitForBootloader)
+                WaitForBootloader(port, cancellationToken);
+
+            F103ImageCheckResult verified = CheckAttachedImage(port, expectedBoard, image, attachedTarget);
+            if (verified.Device.BootInfo.BootloaderVersion < FirstWritableBootloader ||
+                verified.Capacity != ImageCapacity)
+            {
+                throw new InvalidDataException(
+                    $"目标 Bootloader 分区不匹配。写入需要 0.6.0 或更新版本，APP 起址 0x{ImageStart:X8}，容量 {ImageCapacity:N0} 字节。");
+            }
+            if (runAfterWrite)
+                ValidateRunSupport(verified.Device);
+
+            uint token = (uint)Random.Shared.NextInt64(1, (long)uint.MaxValue + 1);
+            byte sequence = (byte)Random.Shared.Next(256);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            bool completed = false;
+            try
+            {
+                byte[] begin = BootInfoFrame.CreateImageBeginRequest(sequence, token, verified.Device,
+                    expectedBoard, image, data, ImageStart);
+                if (Transfer(port, begin, sequence++, token, ImageTransferCommand.Begin,
+                    FlashOperationTimeoutMs, cancellationToken) != 0)
+                {
+                    throw new InvalidDataException("新的升级会话未从偏移 0 开始。");
+                }
+
+                progress(0, image.Size);
+                for (int offset = 0; offset < data.Length;)
+                {
+                    int count = Math.Min(BootInfoFrame.TransferBlockSize, data.Length - offset);
+                    byte[] block = BootInfoFrame.CreateImageDataRequest(sequence, token, (uint)offset,
+                        data.AsSpan(offset, count));
+
+                    uint next = Transfer(port, block, sequence++, token, ImageTransferCommand.Data,
+                        ReadTimeoutMs, cancellationToken);
+                    offset += count;
+                    if (next != (uint)offset)
+                        throw new InvalidDataException($"目标回复的下一偏移 {next} 与预期 {offset} 不一致。");
+                    progress(next, image.Size);
+                }
+
+                byte[] end = BootInfoFrame.CreateImageControlRequest(sequence, token, ImageTransferCommand.End);
+                if (Transfer(port, end, sequence, token, ImageTransferCommand.End, FlashOperationTimeoutMs,
+                    cancellationToken) != image.Size)
+                {
+                    throw new InvalidDataException("目标报告的已写入长度与镜像大小不一致。");
+                }
+
+                completed = true;
+                if (runAfterWrite)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                        throw new OperationCanceledException("Flash 回读校验已通过，已取消发送 APP 启动指令。",
+                            cancellationToken);
+                    try
+                    {
+                        F103ImageInfo launch = RunAttachedApp(port);
+                        if (launch != image)
+                            throw new InvalidDataException("启动应答中的镜像长度或 CRC32 与本次写入不一致。");
+                    }
+                    catch (Exception error) when (error is IOException or InvalidDataException or TimeoutException
+                        or InvalidOperationException)
+                    {
+                        string detail = error is TimeoutException ? "等待 RUN_APP 应答超时。" : error.Message;
+                        throw new IOException($"Flash 回读校验已通过 · {detail} 请观察设备状态。", error);
+                    }
+                }
+                return verified;
+            }
+            finally
+            {
+                if (!completed)
+                    TryAbort(port, unchecked((byte)(sequence + 1)), token);
+            }
+        });
+    }
+
+    private static uint Transfer(SerialPort port, byte[] request, byte sequence, uint token,
+        ImageTransferCommand command, int timeoutMs, CancellationToken cancellationToken)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            byte[] reply = ExchangeFrame(port, request, BootInfoFrame.TransferReplySize,
+                allowNoReply: true, timeoutMs: timeoutMs);
+            if (reply.Length > 0)
+                return BootInfoFrame.ParseImageTransferReply(reply, sequence, token, command);
+        }
+        throw new IOException($"{command} 等待回包超时，已发送 3 次。");
+    }
+
+    private static void TryAbort(SerialPort port, byte sequence, uint token)
+    {
+        try
+        {
+            byte[] abort = BootInfoFrame.CreateImageControlRequest(sequence, token, ImageTransferCommand.Abort);
+            port.DiscardInBuffer();
+            ExchangeFrame(port, abort, BootInfoFrame.TransferReplySize, allowNoReply: true);
+        }
+        catch (Exception error) when (error is IOException or TimeoutException or InvalidOperationException)
+        {
+            // Preserve the failure that caused the transfer to stop.
+        }
+    }
+
+    private static void ValidateVectors(ReadOnlySpan<byte> data)
+    {
+        if ((uint)data.Length > ImageCapacity)
+            throw new InvalidDataException($"镜像超过 F103 APP 分区容量 {ImageCapacity:N0} 字节。");
+
+        uint stack = BinaryPrimitives.ReadUInt32LittleEndian(data);
+        uint reset = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
+        uint entry = reset & ~1U;
+        if (stack is <= 0x20000000 or > 0x2000C000 || (stack & 7) != 0 ||
+            (reset & 1) == 0 || entry < ImageStart + 8 || entry > ImageStart + (uint)data.Length - 2)
+        {
+            throw new InvalidDataException($"镜像向量表无效。请选择按 0x{ImageStart:X8} 链接的 F103 APP 镜像。");
+        }
+    }
+
+    private static void ValidateBoard(BoardType expectedBoard)
+    {
+        if (expectedBoard == BoardType.Invalid || !Enum.IsDefined(expectedBoard))
+            throw new ArgumentException($"无效的目标底板类型 {(ushort)expectedBoard}。", nameof(expectedBoard));
+    }
+
+    private static F103ImageCheckResult CheckAttachedImage(SerialPort port, BoardType expectedBoard,
+        F103ImageInfo image, F103DeviceIdentity? attachedTarget = null)
+    {
+        F103DeviceIdentity target = attachedTarget ?? ReadTarget(port, expectedBoard);
+        byte sequence = (byte)Random.Shared.Next(256);
+        byte[] request = BootInfoFrame.CreateImageCheckRequest(sequence, target, expectedBoard, image);
+        byte[] reply = ExchangeFrame(port, request, BootInfoFrame.ImageCheckReplySize);
+        uint capacity = BootInfoFrame.ParseImageCheckReply(reply, sequence, image);
+        return new F103ImageCheckResult(target, image, capacity);
+    }
+
+    private static F103DeviceIdentity ReadTarget(SerialPort port, BoardType expectedBoard)
+    {
+        F103DeviceIdentity target = ReadIdentity(port);
+        if (target.Board is not BoardType board)
+            throw new InvalidDataException("目标固件未报告底板类型，请先更新 Bootloader。");
+        if (board != expectedBoard)
+            throw new InvalidDataException(
+                $"目标底板是 {(ushort)board} · {board.GetDisplayName()}，预期为 {(ushort)expectedBoard} · {expectedBoard.GetDisplayName()}。");
+
+        return target;
+    }
+
+    private static void ValidateRunSupport(F103DeviceIdentity target)
+    {
+        if (target.BootInfo.BootloaderVersion < FirstRunnableBootloader)
+            throw new InvalidDataException("启动 APP 需要 Bootloader 0.7.0 或更新版本。");
+    }
+
+    private static F103ImageInfo RunAttachedApp(SerialPort port)
+    {
+        byte sequence = (byte)Random.Shared.Next(256);
+        byte[] reply = ExchangeFrame(port, BootInfoFrame.CreateRunAppRequest(sequence), BootInfoFrame.RunAppReplySize);
+        return BootInfoFrame.ParseRunAppReply(reply, sequence);
+    }
+
+    private static F103DeviceIdentity CaptureBootloader(SerialPort port, BoardType expectedBoard, ushort expectedNode,
+        CancellationToken cancellationToken, int? timeoutMs)
+    {
+        var deadline = Stopwatch.StartNew();
+        string? appUid = null;
+        while (timeoutMs is null || deadline.ElapsedMilliseconds < timeoutMs.Value)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            F103DeviceIdentity? boot = ProbeIdentity(port, BootInfoFrame.CreateBoardIdentityRequest,
+                BootInfoFrame.BoardIdentityReplySize, (frame, sequence) => BootInfoFrame.ParseBoardIdentityReply(frame, sequence));
+            cancellationToken.ThrowIfCancellationRequested();
+            if (boot is not null)
+            {
+                ValidateUpgradeTarget(expectedBoard, expectedNode, boot.Board, boot.NodeId);
+                if (appUid is not null && !string.Equals(appUid, boot.Uid, StringComparison.Ordinal))
+                    throw new InvalidDataException("复位后的 Bootloader UID 与 APP 握手的设备不一致。");
+                return boot;
+            }
+
+            if (appUid is null)
+            {
+                F103AppIdentity? app = ProbeIdentity(port, BootInfoFrame.CreateAppIdentityRequest,
+                    BootInfoFrame.AppIdentityReplySize, (frame, sequence) => BootInfoFrame.ParseAppIdentityReply(frame, sequence));
+                cancellationToken.ThrowIfCancellationRequested();
+                if (app is not null)
+                {
+                    ValidateUpgradeTarget(expectedBoard, expectedNode, app.Board, app.NodeId);
+                    RequestBootloader(port, app);
+                    appUid = app.Uid;
+                }
+            }
+            cancellationToken.WaitHandle.WaitOne(100);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        throw new IOException("未在 30 秒内锁定目标 Bootloader。已运行旧版 APP 时，可在等待期间按复位键。");
+    }
+
+    private static T? ProbeIdentity<T>(SerialPort port, Func<byte, byte[]> createRequest, int replySize,
+        Func<byte[], byte, T> parseReply) where T : class
+    {
+        port.DiscardInBuffer();
+        byte sequence = (byte)Random.Shared.Next(256);
+        try
+        {
+            byte[] reply = ExchangeFrame(port, createRequest(sequence), replySize, timeoutMs: BootloaderPollMs);
+            return parseReply(reply, sequence);
+        }
+        catch (Exception error) when (error is TimeoutException or InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    private static void RequestBootloader(SerialPort port, F103AppIdentity target)
+    {
+        byte sequence = (byte)Random.Shared.Next(256);
+        byte[] reply;
+        try
+        {
+            reply = ExchangeFrame(port, BootInfoFrame.CreateEnterBootloaderRequest(sequence, target),
+                BootInfoFrame.EnterBootloaderReplySize, timeoutMs: BootloaderPollMs);
+        }
+        catch (TimeoutException)
+        {
+            // The APP can already be resetting when the reply is lost. Proceed with Bootloader identification.
+            return;
+        }
+        BootInfoFrame.ParseEnterBootloaderReply(reply, sequence);
+    }
+
+    private static void ValidateUpgradeTarget(BoardType expectedBoard, ushort expectedNode,
+        BoardType? actualBoard, ushort actualNode)
+    {
+        if (actualBoard != expectedBoard || actualNode != expectedNode)
+            throw new InvalidDataException($"设备身份不匹配 · 期望底板 {(ushort)expectedBoard}、模块 {expectedNode}，" +
+                $"收到的底板为 {(ushort?)actualBoard}，模块 {actualNode}。");
+    }
+
+    private static F103BootInfo WaitForBootloader(SerialPort port, CancellationToken cancellationToken)
+    {
+        var deadline = Stopwatch.StartNew();
+        while (deadline.ElapsedMilliseconds < BootloaderWaitMs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            port.DiscardInBuffer();
+            byte sequence = (byte)Random.Shared.Next(256);
+            try
+            {
+                byte[] reply = ExchangeFrame(port, BootInfoFrame.CreateRequest(sequence), BootInfoFrame.ReplySize,
+                    timeoutMs: BootloaderPollMs);
+                cancellationToken.ThrowIfCancellationRequested();
+                return BootInfoFrame.ParseReply(reply, sequence);
+            }
+            catch (Exception error) when (error is TimeoutException or InvalidDataException)
+            {
+                // An application may answer on the same COM port before the board is reset.
+            }
+            cancellationToken.WaitHandle.WaitOne(100);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        throw new IOException("30 秒内未收到 F103 Bootloader 应答。请检查串口连接并在等待期间按下复位键。");
+    }
+
+    private static F103DeviceIdentity ReadIdentity(SerialPort port)
+    {
+        byte sequence = (byte)Random.Shared.Next(256);
+        byte[] reply = ExchangeFrame(port, BootInfoFrame.CreateBoardIdentityRequest(sequence),
+            BootInfoFrame.BoardIdentityReplySize, allowNoReply: true);
+        if (reply.Length > 0)
+            return BootInfoFrame.ParseBoardIdentityReply(reply, sequence);
+
+        // Older firmware ignores IDENTIFY_BOARD. Retry using the original identity request.
+        sequence = unchecked((byte)(sequence + 1));
+        port.DiscardInBuffer();
+        reply = ExchangeFrame(port, BootInfoFrame.CreateIdentityRequest(sequence), BootInfoFrame.IdentityReplySize);
+        return BootInfoFrame.ParseIdentityReply(reply, sequence);
+    }
+
+    private static byte[] ExchangeFrame(SerialPort port, byte[] request, int replySize,
+        bool allowNoReply = false, int timeoutMs = ReadTimeoutMs)
+    {
         port.Write(request, 0, request.Length);
 
         var deadline = Stopwatch.StartNew();
-        var frame = new byte[BootInfoFrame.ReplySize];
+        var frame = new byte[replySize];
         int received = 0;
-        while (received < frame.Length)
+        try
         {
-            int remaining = ReadTimeoutMs - (int)deadline.ElapsedMilliseconds;
-            if (remaining <= 0)
-                throw new TimeoutException();
+            while (received < frame.Length)
+            {
+                int remaining = timeoutMs - (int)deadline.ElapsedMilliseconds;
+                if (remaining <= 0)
+                    throw new TimeoutException();
 
-            port.ReadTimeout = remaining;
-            received += port.Read(frame, received, frame.Length - received);
+                port.ReadTimeout = remaining;
+                received += port.Read(frame, received, frame.Length - received);
+            }
+            return frame;
         }
-
-        return BootInfoFrame.ParseReply(frame, sequence);
-    });
+        catch (TimeoutException) when (allowNoReply && received == 0)
+        {
+            return [];
+        }
+    }
 
     private static T Exchange<T>(string portName, Func<SerialPort, T> request)
     {

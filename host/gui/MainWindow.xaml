@@ -1,7 +1,7 @@
 <Window x:Class="Stm32Ota.Gui.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="STM32 OTA 上位机" Width="1050" Height="725" MinWidth="850" MinHeight="540"
+        Title="STM32 OTA 上位机" Width="1050" Height="725" MinWidth="850" MinHeight="620"
         WindowStartupLocation="CenterScreen" UseLayoutRounding="True"
         FontFamily="Microsoft YaHei UI" FontSize="13" Foreground="#182832" Background="#F0F4F6">
     <Window.Resources>
@@ -78,7 +78,7 @@
             <DockPanel LastChildFill="True">
                 <Border DockPanel.Dock="Right" Background="#26424F" CornerRadius="6"
                         Padding="12,5" VerticalAlignment="Center">
-                    <TextBlock Text="离线模拟" Foreground="#BEDEE4" FontWeight="SemiBold" />
+                    <TextBlock x:Name="ModeLabel" Text="F103 串口升级" Foreground="#BEDEE4" FontWeight="SemiBold" />
                 </Border>
                 <TextBlock Text="STM32 OTA 上位机" Foreground="White" FontSize="22" FontWeight="SemiBold" />
             </DockPanel>
@@ -96,6 +96,10 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
                     <StackPanel Margin="0,0,24,0">
                         <TextBlock Text="产品拓扑" FontWeight="SemiBold" Margin="0,0,0,8" />
                         <ComboBox x:Name="ProfilePicker" Height="36" Padding="8,3"
@@ -116,23 +120,47 @@
                             </DockPanel>
                             <TextBlock x:Name="PortStatus" Foreground="#455B66" Margin="0,5,0,0"
                                        TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-                            <StackPanel x:Name="F103ProbePanel" Margin="0,8,0,0" Visibility="Collapsed">
-                                <StackPanel Orientation="Horizontal">
-                                    <Button x:Name="ProbeButton" Content="连接测试" Click="OnProbeF103" IsEnabled="False"
-                                            MinHeight="34" Margin="0,0,8,0" />
-                                    <Button x:Name="InfoButton" Content="读取设备" Click="OnReadF103Info" IsEnabled="False"
-                                            MinHeight="34" />
-                                </StackPanel>
-                                <TextBlock x:Name="ProbeStatus" Foreground="#455B66" Margin="0,5,0,0"
-                                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-                            </StackPanel>
                         </StackPanel>
                     </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Bottom">
                         <Button x:Name="CancelButton" Content="取消" Click="OnCancel" IsEnabled="False"
                                 Margin="0,0,8,0" />
                         <Button x:Name="RunButton" Content="开始模拟" Click="OnRun"
-                                Background="#006C68" BorderBrush="#006C68" Foreground="White" />
+                                Background="White" />
+                    </StackPanel>
+                    <StackPanel x:Name="F103ProbePanel" Grid.Row="1" Grid.ColumnSpan="3"
+                                Margin="0,16,0,0" Visibility="Collapsed">
+                        <TextBlock Text="目标底板 16 · IC1000-高压泵模块" FontWeight="SemiBold" Margin="0,0,0,6" />
+                        <DockPanel Margin="0,0,0,8">
+                            <Button DockPanel.Dock="Left" Content="选择镜像" Click="OnChooseImage"
+                                    MinHeight="34" Margin="0,0,8,0" />
+                            <TextBox x:Name="ImagePath" IsReadOnly="True" VerticalContentAlignment="Center"
+                                     Padding="8,3" AutomationProperties.Name="选中的 BIN 镜像" />
+                        </DockPanel>
+                        <WrapPanel>
+                            <Button x:Name="WaitButton" Content="等待设备" Click="OnWaitForBootloader"
+                                    MinHeight="34" Margin="0,0,8,6" />
+                            <Button x:Name="PingButton" Content="检测串口" Click="OnPingF103"
+                                    MinHeight="34" Margin="0,0,8,6" />
+                            <Button x:Name="ProbeButton" Content="识别模块" Click="OnIdentifyF103"
+                                    MinHeight="34" Margin="0,0,8,6" />
+                            <Button x:Name="InfoButton" Content="读取设备" Click="OnReadF103Info"
+                                    MinHeight="34" Margin="0,0,8,6" />
+                            <Button x:Name="ImageCheckButton" Content="预检镜像" Click="OnCheckImage"
+                                    MinHeight="34" Margin="0,0,8,6" />
+                            <Button x:Name="WriteButton" Content="写入镜像" Click="OnWriteImage"
+                                    MinHeight="34" Margin="0,0,8,6" />
+                            <Button x:Name="StartAppButton" Content="启动 APP" Click="OnStartApp"
+                                    MinHeight="34" Margin="0,0,8,6" />
+                            <Button x:Name="UpgradeButton" Content="升级并启动" Click="OnUpgradeImage"
+                                    Background="#006C68" BorderBrush="#006C68" Foreground="White"
+                                    MinHeight="34" Margin="0,0,0,6" />
+                        </WrapPanel>
+                        <TextBlock x:Name="HandshakeStatus" Foreground="#455B66" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite"
+                                   Text="选择下方 F103 模块，开始自动握手。" />
+                        <TextBlock x:Name="ProbeStatus" Foreground="#455B66" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite" />
                     </StackPanel>
                 </Grid>
             </Border>
@@ -151,7 +179,8 @@
                               CanUserSortColumns="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal"
                               HorizontalGridLinesBrush="#EEF2F4" RowHeight="37" RowBackground="White"
                               AlternatingRowBackground="#FAFCFD" BorderThickness="0" Background="White"
-                              SelectionMode="Single" SelectionUnit="FullRow" Margin="1,0,1,2">
+                              SelectionMode="Single" SelectionUnit="FullRow" IsSynchronizedWithCurrentItem="False"
+                              SelectionChanged="OnTargetChanged" Margin="1,0,1,2">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="顺序" Binding="{Binding Number}" Width="66" />
                             <DataGridTextColumn Header="节点路径" Binding="{Binding Route}" Width="2*" />

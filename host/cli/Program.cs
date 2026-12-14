@@ -27,16 +27,44 @@ if (args is ["ports"])
     }
 }
 
-if (args is ["probe-f103" or "info-f103", string portName])
+if (args is ["probe-f103" or "info-f103" or "identify-f103", string portName])
 {
     try
     {
-        Console.WriteLine(args[0] == "info-f103"
-            ? F103SerialProbe.ReadInfo(portName).ToString()
-            : F103SerialProbe.Check(portName));
+        string result = args[0] switch
+        {
+            "identify-f103" => F103SerialProbe.Identify(portName).ToString(),
+            "info-f103" => F103SerialProbe.ReadInfo(portName).ToString(),
+            _ => F103SerialProbe.Check(portName)
+        };
+        Console.WriteLine(result);
         return 0;
     }
     catch (Exception error) when (error is IOException or InvalidDataException
+        or ArgumentException or PlatformNotSupportedException)
+    {
+        Console.Error.WriteLine(error.Message);
+        return 1;
+    }
+}
+
+if (args is ["check-f103" or "write-f103", string checkPort, string board, string imagePath])
+{
+    if (!ushort.TryParse(board, out ushort boardNumber))
+    {
+        Console.Error.WriteLine("请输入底板枚举的十进制编号。");
+        return 2;
+    }
+
+    try
+    {
+        if (args[0] == "write-f103")
+            return WriteF103(checkPort, (BoardType)boardNumber, imagePath);
+
+        Console.WriteLine(F103SerialProbe.CheckImage(checkPort, (BoardType)boardNumber, imagePath));
+        return 0;
+    }
+    catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
         or ArgumentException or PlatformNotSupportedException)
     {
         Console.Error.WriteLine(error.Message);
@@ -105,12 +133,49 @@ void Cancel(object? sender, ConsoleCancelEventArgs eventArgs)
     cancellation.Cancel();
 }
 
+static int WriteF103(string port, BoardType board, string imagePath)
+{
+    using var cancellation = new CancellationTokenSource();
+    void CancelWrite(object? sender, ConsoleCancelEventArgs args)
+    {
+        args.Cancel = true;
+        cancellation.Cancel();
+    }
+
+    Console.CancelKeyPress += CancelWrite;
+    try
+    {
+        Console.WriteLine($"准备写入镜像区 · {port} · 底板 {(ushort)board}");
+        F103ImageCheckResult result = F103SerialProbe.WriteImage(port, board, imagePath, (done, total) =>
+        {
+            if (done % 2048 == 0 || done == total)
+                Console.WriteLine($"已写入 {done:N0} / {total:N0} 字节");
+        }, cancellation.Token);
+
+        Console.WriteLine($"Flash 回读校验通过 · 模块 {result.Device.NodeId} · 底板 {board.GetDisplayName()}");
+        Console.WriteLine($"镜像 {result.Image.Size:N0} 字节 · CRC32 {result.Image.Crc32:X8}");
+        return 0;
+    }
+    catch (OperationCanceledException)
+    {
+        Console.Error.WriteLine("已取消写入，可重新发起升级。");
+        return 130;
+    }
+    finally
+    {
+        Console.CancelKeyPress -= CancelWrite;
+    }
+}
+
 static void PrintUsage() =>
     Console.WriteLine("""
         Stm32Ota.Cli
           ports
           probe-f103 <COM>
           info-f103 <COM>
+          identify-f103 <COM>
+          check-f103 <COM> <board-type> <image.bin>
+          write-f103 <COM> <board-type> <image.bin>
           profiles
           plan <profile>
           simulate <profile> [--fail <node>]
