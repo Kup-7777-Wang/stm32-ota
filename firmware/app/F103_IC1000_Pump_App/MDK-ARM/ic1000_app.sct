@@ -1,0 +1,10 @@
+LR_APP 0x08010800 0x0002F800 {
+    ER_APP 0x08010800 0x0002F800 {
+        *.o (RESET, +First)
+        *(InRoot$$Sections)
+        .ANY (+RO)
+    }
+    RW_SRAM 0x20000000 0x0000C000 {
+        .ANY (+RW +ZI)
+    }
+}
