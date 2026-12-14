@@ -275,7 +275,7 @@
               <OCR_RVCT4>
                 <Type>1</Type>
                 <StartAddress>0x8000000</StartAddress>
-                <Size>0x40000</Size>
+                <Size>0x10000</Size>
               </OCR_RVCT4>
               <OCR_RVCT5>
                 <Type>1</Type>
@@ -360,7 +360,7 @@
             </VariousControls>
           </Aads>
           <LDads>
-            <umfTarg>1</umfTarg>
+            <umfTarg>0</umfTarg>
             <Ropi>0</Ropi>
             <Rwpi>0</Rwpi>
             <noStLib>0</noStLib>
@@ -369,7 +369,7 @@
             <TextAddressRange></TextAddressRange>
             <DataAddressRange></DataAddressRange>
             <pXoBase></pXoBase>
-            <ScatterFile></ScatterFile>
+            <ScatterFile>.\bootloader_flash.sct</ScatterFile>
             <IncludeLibs></IncludeLibs>
             <IncludeLibsPath></IncludeLibsPath>
             <Misc></Misc>
@@ -393,6 +393,31 @@
           <GroupName>Application/User/Core</GroupName>
           <Files>
             <File>
+              <FileName>boot_info.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/boot_info.c</FilePath>
+            </File>
+            <File>
+              <FileName>boot_flash.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/boot_flash.c</FilePath>
+            </File>
+            <File>
+              <FileName>boot_upgrade.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/boot_upgrade.c</FilePath>
+            </File>
+            <File>
+              <FileName>boot_record.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/boot_record.c</FilePath>
+            </File>
+            <File>
+              <FileName>boot_app.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/boot_app.c</FilePath>
+            </File>
+            <File>
               <FileName>main.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/main.c</FilePath>
@@ -406,11 +431,6 @@
               <FileName>freertos.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/freertos.c</FilePath>
-            </File>
-            <File>
-              <FileName>boot_info.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Core/Src/boot_info.c</FilePath>
             </File>
             <File>
               <FileName>dma.c</FileName>

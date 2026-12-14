@@ -25,6 +25,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "boot_app.h"
 #include "boot_flash.h"
 #include "boot_board_identity.h"
 #include "usart.h"
@@ -37,6 +38,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define BOOT_AUTO_START_WINDOW_MS 5000U
 
 /* USER CODE END PD */
 
@@ -129,7 +131,9 @@ void StartDefaultTask(void const * argument)
   BootDeviceIdentity device;
   static uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE];
   uint8_t request;
+  uint8_t auto_start_pending = 1U;
   uint16_t reply_size;
+  uint32_t boot_window_start = HAL_GetTick();
 
   device.flash_kib = BootFlash_DeviceSizeKiB();
   device.instrument_type = BOOT_BOARD_INSTRUMENT;
@@ -142,16 +146,39 @@ void StartDefaultTask(void const * argument)
 
   for (;;)
   {
-    if (HAL_UART_Receive(&huart4, &request, 1U, 20U) != HAL_OK)
+    reply_size = 0U;
+    if (HAL_UART_Receive(&huart4, &request, 1U, 20U) == HAL_OK)
+    {
+      reply_size = BootInfo_ReceiveByte(&receiver, request, &device, reply);
+    }
+    else
     {
       receiver.count = 0U;
-      continue;
     }
 
-    reply_size = BootInfo_ReceiveByte(&receiver, request, &device, reply);
     if (reply_size > 0U)
     {
-      (void)HAL_UART_Transmit(&huart4, reply, reply_size, 20U);
+      /* A supported request holds the Bootloader for this boot. */
+      auto_start_pending = 0U;
+      if (HAL_UART_Transmit(&huart4, reply, reply_size, 20U) != HAL_OK)
+      {
+        /* A partial reply cannot confirm RUN_APP; drop this request so the
+         * host can retry the command. */
+        receiver.run_requested = 0U;
+      }
+    }
+    if (auto_start_pending != 0U &&
+        (HAL_GetTick() - boot_window_start) >= BOOT_AUTO_START_WINDOW_MS)
+    {
+      /* Check once. An invalid image leaves the serial recovery path available. */
+      auto_start_pending = 0U;
+      receiver.run_requested = (uint8_t)(BootApp_Validate(0) == BOOT_APP_OK);
+    }
+    if (receiver.run_requested != 0U)
+    {
+      /* On reset, hand off before initializing peripherals or the scheduler. */
+      BootJump_Request();
+      NVIC_SystemReset();
     }
   }
   /* USER CODE END StartDefaultTask */

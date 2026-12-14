@@ -1,4 +1,5 @@
 #include "boot_info.h"
+#include "boot_app.h"
 #include "boot_flash.h"
 #include <string.h>
 
@@ -13,12 +14,14 @@
 #define IMAGE_DATA_REQUEST 0x12U
 #define END_IMAGE_REQUEST 0x13U
 #define ABORT_IMAGE_REQUEST 0x14U
+#define RUN_APP_REQUEST 0x15U
 #define REPLY_FLAG 0x80U
 #define INFO_PAYLOAD_SIZE 8U
 #define IDENTITY_PAYLOAD_SIZE 26U
 #define BOARD_IDENTITY_PAYLOAD_SIZE 28U
 #define CHECK_IMAGE_PAYLOAD_SIZE 24U
 #define CHECK_IMAGE_REPLY_SIZE 13U
+#define RUN_APP_REPLY_SIZE 9U
 #define LEGACY_BEGIN_IMAGE_PAYLOAD_SIZE 36U
 #define BEGIN_IMAGE_PAYLOAD_SIZE 40U
 #define TRANSFER_REPLY_SIZE 9U
@@ -76,8 +79,8 @@ static uint16_t write_device_info(uint8_t *output, uint8_t command, const BootDe
 
     write_le16(output, 0x0103U); /* Target type STM32F103. */
     output[2] = 0x01U; /* Bootloader mode. */
-    output[3] = 0U;   /* Bootloader version 0.6.0. */
-    output[4] = 6U;
+    output[3] = 0U;   /* Bootloader version 0.8.0. */
+    output[4] = 8U;
     output[5] = 0U;
     write_le16(output + 6U, device->flash_kib);
     if (command == INFO_REQUEST) {
@@ -254,6 +257,23 @@ uint16_t BootInfo_ReceiveByte(BootInfoReceiver *receiver, uint8_t byte,
         write_image_check(reply + HEADER_SIZE, receiver->bytes + HEADER_SIZE, device);
         payload_size = CHECK_IMAGE_REPLY_SIZE;
         break;
+    case RUN_APP_REQUEST: {
+        BootRecordInfo image;
+        BootAppStatus status;
+
+        if (payload_size != 0U) {
+            return 0U;
+        }
+        status = BootApp_Validate(&image);
+        reply[HEADER_SIZE] = (uint8_t)status;
+        write_le32(reply + HEADER_SIZE + 1U, image.image_size);
+        write_le32(reply + HEADER_SIZE + 5U, image.image_crc32);
+        payload_size = RUN_APP_REPLY_SIZE;
+        if (status == BOOT_APP_OK) {
+            receiver->run_requested = 1U;
+        }
+        break;
+    }
     default:
         payload_size = transfer_image(command, receiver->bytes + HEADER_SIZE, payload_size,
                                       device, &receiver->upgrade, reply + HEADER_SIZE);

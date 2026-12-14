@@ -1,5 +1,6 @@
 #include "boot_upgrade.h"
 #include "boot_flash.h"
+#include "boot_record.h"
 
 #define SRAM_START 0x20000000U
 #define SRAM_END   0x2000C000U
@@ -41,6 +42,12 @@ BootUpgradeStatus BootUpgrade_Begin(BootUpgradeSession *session, const BootUpgra
     }
     if (session->state == BOOT_UPGRADE_RECEIVING) {
         return BOOT_UPGRADE_BUSY;
+    }
+
+    /* A new session retires the persisted record before the image area is
+     * erased, so an interrupted upgrade can never be reported as valid. */
+    if (BootRecord_Invalidate() != BOOT_RECORD_OK) {
+        return BOOT_UPGRADE_FLASH_ERROR;
     }
 
     erase_size = (image->size + BOOT_FLASH_PAGE_SIZE - 1U) & ~(BOOT_FLASH_PAGE_SIZE - 1U);
@@ -124,6 +131,7 @@ BootUpgradeStatus BootUpgrade_Data(BootUpgradeSession *session, uint32_t token, 
 BootUpgradeStatus BootUpgrade_End(BootUpgradeSession *session, uint32_t token)
 {
     uint8_t readback[32];
+    BootRecordInfo record;
     uint32_t offset = 0U;
     uint32_t count;
     uint32_t index;
@@ -134,7 +142,11 @@ BootUpgradeStatus BootUpgrade_End(BootUpgradeSession *session, uint32_t token)
         return BOOT_UPGRADE_WRONG_SESSION;
     }
     if (session->state == BOOT_UPGRADE_VERIFIED) {
-        return BOOT_UPGRADE_OK;
+        /* Repeated END confirms the persisted result instead of trusting RAM. */
+        return (BootRecord_Read(&record) == BOOT_RECORD_OK &&
+                record.image_size == session->image.size &&
+                record.image_crc32 == session->image.crc32) ? BOOT_UPGRADE_OK
+                                                            : BOOT_UPGRADE_FLASH_ERROR;
     }
     if (session->offset != session->image.size) {
         return BOOT_UPGRADE_INCOMPLETE;
@@ -158,6 +170,13 @@ BootUpgradeStatus BootUpgrade_End(BootUpgradeSession *session, uint32_t token)
     }
     if ((crc ^ 0xFFFFFFFFU) != session->image.crc32) {
         return BOOT_UPGRADE_BAD_CRC;
+    }
+
+    /* Only a verified image is committed, and the commit marker is written last. */
+    record.image_size = session->image.size;
+    record.image_crc32 = session->image.crc32;
+    if (BootRecord_Commit(&record) != BOOT_RECORD_OK) {
+        return BOOT_UPGRADE_FLASH_ERROR;
     }
     session->state = BOOT_UPGRADE_VERIFIED;
     return BOOT_UPGRADE_OK;
