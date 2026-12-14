@@ -24,7 +24,7 @@ public sealed record F103BootInfo(Version BootloaderVersion, ushort FlashKiB)
         $"STM32F103 · Bootloader {BootloaderVersion} · Flash {FlashKiB} KiB";
 }
 
-public sealed record F103AppIdentity(BoardType Board, ushort NodeId, string Uid);
+public sealed record F103AppIdentity(BoardType Board, ushort NodeId, string Uid, Version AppVersion);
 
 public sealed record F103DeviceIdentity(
     F103BootInfo BootInfo, InstrumentType Instrument, ModuleRole Role, ushort NodeId, string Uid)
@@ -103,7 +103,8 @@ public static class BootInfoFrame
             throw new InvalidDataException("APP_IDENTIFY 未报告 F103 APP 运行模式。");
 
         var identity = ReadIdentityFields(payload);
-        return new F103AppIdentity(ReadBoard(payload), identity.NodeId, identity.Uid);
+        return new F103AppIdentity(ReadBoard(payload), identity.NodeId, identity.Uid,
+            new Version(payload[3], payload[4], payload[5]));
     }
 
     public static byte[] CreateEnterBootloaderRequest(byte sequence, F103AppIdentity target)

@@ -4,12 +4,16 @@ using System.IO.Ports;
 
 namespace Stm32Ota.Core;
 
+public sealed record F103DetectedDevice(BoardType Board, ushort NodeId, string Uid, bool InBootloader,
+    F103BootInfo? BootInfo = null, Version? AppVersion = null);
+
 public static class F103SerialProbe
 {
     private const int ReadTimeoutMs = 2000;
     private const int FlashOperationTimeoutMs = 20000;
     private const int BootloaderWaitMs = 30000;
     private const int BootloaderPollMs = 300;
+    private const int AppConfirmationTimeoutMs = 5000;
     private const uint ImageStart = 0x08010800;
     private const uint ImageCapacity = 0x2F800;
     private static readonly Version FirstWritableBootloader = new(0, 6, 0);
@@ -36,31 +40,72 @@ public static class F103SerialProbe
     public static F103BootInfo WaitForBootloader(string portName, CancellationToken cancellationToken) =>
         Exchange(portName, port => WaitForBootloader(port, cancellationToken));
 
+    public static F103DetectedDevice DiscoverDevice(string portName, CancellationToken cancellationToken) =>
+        Exchange(portName, port =>
+        {
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                F103DeviceIdentity? boot = ProbeBootIdentity(port);
+                if (boot?.Board is BoardType board)
+                    return new F103DetectedDevice(board, boot.NodeId, boot.Uid, InBootloader: true, BootInfo: boot.BootInfo);
+
+                cancellationToken.ThrowIfCancellationRequested();
+                F103AppIdentity? app = ProbeAppIdentity(port);
+                if (app is not null)
+                    return new F103DetectedDevice(app.Board, app.NodeId, app.Uid, InBootloader: false,
+                        AppVersion: app.AppVersion);
+                cancellationToken.WaitHandle.WaitOne(100);
+            }
+        });
+
     public static F103DeviceIdentity CaptureBootloader(string portName, BoardType expectedBoard, ushort expectedNode,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? expectedUid = null)
     {
         ValidateBoard(expectedBoard);
-        return Exchange(portName, port => CaptureBootloader(port, expectedBoard, expectedNode, cancellationToken, null));
+        return Exchange(portName, port =>
+            CaptureBootloader(port, expectedBoard, expectedNode, cancellationToken, null, expectedUid));
     }
 
-    public static F103ImageInfo RunApp(string portName, BoardType expectedBoard, ushort? expectedNode = null)
+    public static F103ImageInfo RunApp(string portName, BoardType expectedBoard, ushort? expectedNode = null,
+        string? expectedUid = null)
     {
         ValidateBoard(expectedBoard);
+        return Exchange(portName, port =>
+        {
+            ReadRunnableTarget(port, expectedBoard, expectedNode, expectedUid);
+            return RunAttachedApp(port);
+        });
+    }
+
+    public static F103AppLaunchResult RunAppAndConfirm(string portName, BoardType expectedBoard, ushort expectedNode,
+        string expectedUid, CancellationToken cancellationToken, Action? appAcknowledged = null)
+    {
+        ValidateBoard(expectedBoard);
+        return Exchange(portName, port =>
+        {
+            F103DeviceIdentity target = ReadRunnableTarget(port, expectedBoard, expectedNode, expectedUid);
+            cancellationToken.ThrowIfCancellationRequested();
+            F103ImageInfo image = RunAttachedApp(port);
+            appAcknowledged?.Invoke();
+            return ConfirmAttachedApp(port, target, image, null, cancellationToken);
+        });
+    }
+
+    public static F103ImageCheckResult CheckImage(string portName, BoardType expectedBoard, string path,
+        ushort? expectedNode = null, string? expectedUid = null)
+    {
+        ValidateBoard(expectedBoard);
+        F103ImageInfo image = F103ImageInfo.Read(path);
+        F103FirmwareManifest.ReadExpectedVersion(path, expectedBoard, image);
         return Exchange(portName, port =>
         {
             F103DeviceIdentity target = ReadTarget(port, expectedBoard);
             if (expectedNode is ushort node)
                 ValidateUpgradeTarget(expectedBoard, node, target.Board, target.NodeId);
-            ValidateRunSupport(target);
-            return RunAttachedApp(port);
+            ValidateExpectedUid(expectedUid, target.Uid);
+            return CheckAttachedImage(port, expectedBoard, image, target);
         });
-    }
-
-    public static F103ImageCheckResult CheckImage(string portName, BoardType expectedBoard, string path)
-    {
-        ValidateBoard(expectedBoard);
-        F103ImageInfo image = F103ImageInfo.Read(path);
-        return Exchange(portName, port => CheckAttachedImage(port, expectedBoard, image));
     }
 
     public static F103ImageCheckResult WriteImage(string portName, BoardType expectedBoard, string path,
@@ -70,25 +115,27 @@ public static class F103SerialProbe
 
     public static F103ImageCheckResult UpgradeImage(string portName, BoardType expectedBoard, string path,
         bool runAfterWrite, Action<uint, uint> progress, CancellationToken cancellationToken,
-        ushort? expectedNode = null) =>
+        ushort? expectedNode = null, string? expectedUid = null, Action? appAcknowledged = null) =>
         WriteImage(portName, expectedBoard, path, progress, cancellationToken,
-            waitForBootloader: true, runAfterWrite: runAfterWrite, expectedNode: expectedNode);
+            waitForBootloader: true, runAfterWrite: runAfterWrite, expectedNode: expectedNode, expectedUid: expectedUid,
+            appAcknowledged: appAcknowledged);
 
     private static F103ImageCheckResult WriteImage(string portName, BoardType expectedBoard, string path,
         Action<uint, uint> progress, CancellationToken cancellationToken, bool waitForBootloader, bool runAfterWrite,
-        ushort? expectedNode = null)
+        ushort? expectedNode = null, string? expectedUid = null, Action? appAcknowledged = null)
     {
         ValidateBoard(expectedBoard);
         byte[] data = F103ImageInfo.ReadImage(path);
         ValidateVectors(data);
         F103ImageInfo image = F103ImageInfo.Calculate(data);
+        Version? expectedVersion = F103FirmwareManifest.ReadExpectedVersion(path, expectedBoard, image);
         cancellationToken.ThrowIfCancellationRequested();
 
         return Exchange(portName, port =>
         {
             F103DeviceIdentity? attachedTarget = null;
             if (expectedNode is ushort node)
-                attachedTarget = CaptureBootloader(port, expectedBoard, node, cancellationToken, BootloaderWaitMs);
+                attachedTarget = CaptureBootloader(port, expectedBoard, node, cancellationToken, BootloaderWaitMs, expectedUid);
             else if (waitForBootloader)
                 WaitForBootloader(port, cancellationToken);
 
@@ -157,6 +204,11 @@ public static class F103SerialProbe
                         string detail = error is TimeoutException ? "等待 RUN_APP 应答超时。" : error.Message;
                         throw new IOException($"Flash 回读校验已通过 · {detail} 请观察设备状态。", error);
                     }
+                    appAcknowledged?.Invoke();
+                    return verified with
+                    {
+                        AppLaunch = ConfirmAttachedApp(port, verified.Device, image, expectedVersion, cancellationToken)
+                    };
                 }
                 return verified;
             }
@@ -246,6 +298,16 @@ public static class F103SerialProbe
             throw new InvalidDataException("启动 APP 需要 Bootloader 0.7.0 或更新版本。");
     }
 
+    private static F103DeviceIdentity ReadRunnableTarget(SerialPort port, BoardType board, ushort? node, string? uid)
+    {
+        F103DeviceIdentity target = ReadTarget(port, board);
+        if (node is ushort address)
+            ValidateUpgradeTarget(board, address, target.Board, target.NodeId);
+        ValidateExpectedUid(uid, target.Uid);
+        ValidateRunSupport(target);
+        return target;
+    }
+
     private static F103ImageInfo RunAttachedApp(SerialPort port)
     {
         byte sequence = (byte)Random.Shared.Next(256);
@@ -253,20 +315,43 @@ public static class F103SerialProbe
         return BootInfoFrame.ParseRunAppReply(reply, sequence);
     }
 
+    private static F103AppLaunchResult ConfirmAttachedApp(SerialPort port, F103DeviceIdentity target, F103ImageInfo image,
+        Version? expectedVersion, CancellationToken cancellationToken)
+    {
+        var deadline = Stopwatch.StartNew();
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested && deadline.ElapsedMilliseconds < AppConfirmationTimeoutMs)
+            {
+                // Query APP only. A Bootloader query could hold the board in upgrade mode.
+                F103AppIdentity? app = ProbeAppIdentity(port);
+                if (app is not null)
+                    return F103AppLaunchResult.Check(image, target, app, expectedVersion);
+                cancellationToken.WaitHandle.WaitOne(100);
+            }
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException)
+        {
+            return new F103AppLaunchResult(image, F103AppStatus.Unconfirmed, null, expectedVersion, error.Message);
+        }
+        return new F103AppLaunchResult(image, F103AppStatus.Unconfirmed, null, expectedVersion,
+            cancellationToken.IsCancellationRequested ? "已取消确认" : null);
+    }
+
     private static F103DeviceIdentity CaptureBootloader(SerialPort port, BoardType expectedBoard, ushort expectedNode,
-        CancellationToken cancellationToken, int? timeoutMs)
+        CancellationToken cancellationToken, int? timeoutMs, string? expectedUid)
     {
         var deadline = Stopwatch.StartNew();
         string? appUid = null;
         while (timeoutMs is null || deadline.ElapsedMilliseconds < timeoutMs.Value)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            F103DeviceIdentity? boot = ProbeIdentity(port, BootInfoFrame.CreateBoardIdentityRequest,
-                BootInfoFrame.BoardIdentityReplySize, (frame, sequence) => BootInfoFrame.ParseBoardIdentityReply(frame, sequence));
+            F103DeviceIdentity? boot = ProbeBootIdentity(port);
             cancellationToken.ThrowIfCancellationRequested();
             if (boot is not null)
             {
                 ValidateUpgradeTarget(expectedBoard, expectedNode, boot.Board, boot.NodeId);
+                ValidateExpectedUid(expectedUid, boot.Uid);
                 if (appUid is not null && !string.Equals(appUid, boot.Uid, StringComparison.Ordinal))
                     throw new InvalidDataException("复位后的 Bootloader UID 与 APP 握手的设备不一致。");
                 return boot;
@@ -274,12 +359,12 @@ public static class F103SerialProbe
 
             if (appUid is null)
             {
-                F103AppIdentity? app = ProbeIdentity(port, BootInfoFrame.CreateAppIdentityRequest,
-                    BootInfoFrame.AppIdentityReplySize, (frame, sequence) => BootInfoFrame.ParseAppIdentityReply(frame, sequence));
+                F103AppIdentity? app = ProbeAppIdentity(port);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (app is not null)
                 {
                     ValidateUpgradeTarget(expectedBoard, expectedNode, app.Board, app.NodeId);
+                    ValidateExpectedUid(expectedUid, app.Uid);
                     RequestBootloader(port, app);
                     appUid = app.Uid;
                 }
@@ -289,6 +374,20 @@ public static class F103SerialProbe
 
         cancellationToken.ThrowIfCancellationRequested();
         throw new IOException("未在 30 秒内锁定目标 Bootloader。已运行旧版 APP 时，可在等待期间按复位键。");
+    }
+
+    private static F103DeviceIdentity? ProbeBootIdentity(SerialPort port) =>
+        ProbeIdentity(port, BootInfoFrame.CreateBoardIdentityRequest, BootInfoFrame.BoardIdentityReplySize,
+            (frame, sequence) => BootInfoFrame.ParseBoardIdentityReply(frame, sequence));
+
+    private static F103AppIdentity? ProbeAppIdentity(SerialPort port) =>
+        ProbeIdentity(port, BootInfoFrame.CreateAppIdentityRequest, BootInfoFrame.AppIdentityReplySize,
+            (frame, sequence) => BootInfoFrame.ParseAppIdentityReply(frame, sequence));
+
+    private static void ValidateExpectedUid(string? expectedUid, string actualUid)
+    {
+        if (expectedUid is not null && !string.Equals(expectedUid, actualUid, StringComparison.Ordinal))
+            throw new InvalidDataException("芯片 UID 与界面识别的设备不一致，请重新选择串口识别仪器。");
     }
 
     private static T? ProbeIdentity<T>(SerialPort port, Func<byte, byte[]> createRequest, int replySize,

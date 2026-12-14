@@ -40,6 +40,8 @@ public sealed record F103ImageInfo(uint Size, uint Crc32)
 
 public sealed record F103ImageCheckResult(F103DeviceIdentity Device, F103ImageInfo Image, uint Capacity)
 {
+    public F103AppLaunchResult? AppLaunch { get; init; }
+
     public override string ToString() =>
         $"升级预检通过 · {Device}\n" +
         $"镜像 {Image.Size:N0} / {Capacity:N0} 字节 · CRC32 {Image.Crc32:X8}";
