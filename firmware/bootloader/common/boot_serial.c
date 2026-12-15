@@ -6,13 +6,11 @@
 #define BOOT_SERIAL_GAP_MS 20U
 #define BOOT_SERIAL_GAP_FLAG 0x100U
 
-#define RS485_TX_LEVEL GPIO_PIN_SET
-#define RS485_RX_LEVEL GPIO_PIN_RESET
-
 typedef struct {
     UART_HandleTypeDef *uart;
     GPIO_TypeDef *direction_port;
     uint16_t direction_pin;
+    GPIO_PinState direction_rx_level; /* Defaults to GPIO_PIN_RESET. */
     uint16_t queue[BOOT_SERIAL_QUEUE_SIZE];
     volatile uint8_t head;
     volatile uint8_t tail;
@@ -52,7 +50,7 @@ void BootSerial_Start(void)
         BootSerialPort *port = &ports[link];
 
         if (port->direction_port != 0) {
-            HAL_GPIO_WritePin(port->direction_port, port->direction_pin, RS485_RX_LEVEL);
+            HAL_GPIO_WritePin(port->direction_port, port->direction_pin, port->direction_rx_level);
         }
         __HAL_UART_CLEAR_OREFLAG(port->uart);
         arm_receive(port);
@@ -123,6 +121,19 @@ BootSerialReadResult BootSerial_Read(BootSerialLink link, uint8_t *byte)
     return result;
 }
 
+#ifdef BOOT_GATEWAY_BUS_LINK
+void BootSerial_DiscardInput(BootSerialLink link)
+{
+    BootSerialPort *port = &ports[link];
+    uint32_t irq_mask = __get_PRIMASK();
+
+    __disable_irq();
+    port->tail = port->head;
+    port->rx_lost = 0U;
+    __set_PRIMASK(irq_mask);
+}
+#endif
+
 HAL_StatusTypeDef BootSerial_Reply(BootSerialLink link, const uint8_t *data, uint16_t size)
 {
     BootSerialPort *port = &ports[link];
@@ -131,13 +142,14 @@ HAL_StatusTypeDef BootSerial_Reply(BootSerialLink link, const uint8_t *data, uin
     HAL_StatusTypeDef status;
 
     if (port->direction_port != 0) {
+        GPIO_PinState tx_level = port->direction_rx_level == GPIO_PIN_SET ? GPIO_PIN_RESET : GPIO_PIN_SET;
         port->tx_active = 1U;
-        HAL_GPIO_WritePin(port->direction_port, port->direction_pin, RS485_TX_LEVEL);
+        HAL_GPIO_WritePin(port->direction_port, port->direction_pin, tx_level);
     }
     /* HAL_UART_Transmit waits for TC, including the final stop bit. */
     status = HAL_UART_Transmit(port->uart, data, size, timeout);
     if (port->direction_port != 0) {
-        HAL_GPIO_WritePin(port->direction_port, port->direction_pin, RS485_RX_LEVEL);
+        HAL_GPIO_WritePin(port->direction_port, port->direction_pin, port->direction_rx_level);
         port->tx_active = 0U;
     }
     return status;

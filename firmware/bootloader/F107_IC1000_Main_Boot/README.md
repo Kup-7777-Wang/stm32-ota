@@ -27,4 +27,13 @@ dotnet run --project .\host\cli -c Release -- run-f107 COM5
 
 ## USART3 下游
 
-USART3 使用 PD8/PD9，PD10 为 485 方向脚。此版 Bootloader 仅在 USART1 处理自升级，USART3 保持 CubeMX 的初始接收状态。泵板现用 9600，主控板生成的 USART3 配置为 115200。接入下游转发前，需确认淋洗液板的波特率和共享总线的目标选择方式。现有 OTA v1 的无地址握手应通过已选定的单一端点发送。
+Bootloader 0.9.2 可以经 USART3 转发底板 16、节点 103 的泵板升级请求。USART3 为 9600 8N1，PD8 发送、PD9 接收。光耦反相，PD10 待机和接收时为高，发送期间为低，收发器侧 DE2 的电平与 PD10 相反。主控板自身 APP 的升级命令由 USART1 处理。
+
+从仓库根目录先锁定主控板 Bootloader，确认输出底板 9、节点 107、版本 0.9.2，再识别泵板。锁定和识别命令均不写入 Flash。
+
+```powershell
+dotnet run --project .\host\cli -c Release -- hold-f107-boot COM3
+dotnet run --project .\host\cli -c Release -- probe-pump-via-host COM3
+```
+
+识别时可在 USART3 上抓到以 `A5 5A 01 18` 开头的 31 字节请求。泵板断开时，主控板仍会发送请求，随后向上位机返回 `0x98` 状态 `01`。泵板接上并识别成功后，可用 `upgrade-pump-via-host` 写入泵板 APP。结束后执行 `run-f107 COM3` 可让主控板回到自己的 APP。

@@ -29,6 +29,10 @@
 #define FRAME_OVERHEAD (HEADER_SIZE + 2U)
 #define MIN_IMAGE_SIZE 8U
 
+#ifndef BOOT_TARGET_VERSION_PATCH
+#define BOOT_TARGET_VERSION_PATCH 0U
+#endif
+
 typedef enum {
     CHECK_IMAGE_OK = 0,
     CHECK_IMAGE_WRONG_BOARD,
@@ -79,9 +83,9 @@ static uint16_t write_device_info(uint8_t *output, uint8_t command, const BootDe
 
     write_le16(output, BOOT_TARGET_CHIP);
     output[2] = 0x01U; /* Bootloader mode. */
-    output[3] = 0U;   /* Bootloader version 0.9.0. */
+    output[3] = 0U;   /* Bootloader version 0.9.x. */
     output[4] = 9U;
-    output[5] = 0U;
+    output[5] = BOOT_TARGET_VERSION_PATCH;
     write_le16(output + 6U, device->flash_kib);
     if (command == INFO_REQUEST) {
         return INFO_PAYLOAD_SIZE;

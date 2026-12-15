@@ -4,6 +4,133 @@
 #include "boot_serial.h"
 #include "cmsis_os.h"
 #include "boot_service.h"
+#ifdef BOOT_SERIAL_ROUTE_LINK
+#include "ota_route.h"
+
+static OtaRouteReceiver route_rx;
+static uint8_t route_inner[BOOT_INFO_MAX_REQUEST_SIZE];
+static uint8_t route_reply[OTA_ROUTE_REPLY_MAX];
+
+#ifdef BOOT_GATEWAY_BUS_LINK
+static OtaRouteReceiver downstream_rx;
+
+static uint32_t pump_reply_timeout(uint8_t command)
+{
+  if (command == 0x11U || command == 0x13U)
+  {
+    return 15000U; /* Flash erase and full-image verification. */
+  }
+  if (command == 0x12U || command == 0x15U)
+  {
+    return 1200U;
+  }
+  return 200U;
+}
+
+static uint16_t receive_pump_reply(uint8_t sequence, uint8_t command)
+{
+  uint32_t start = HAL_GetTick();
+  uint32_t timeout = pump_reply_timeout(command);
+  downstream_rx.count = 0U;
+  while (HAL_GetTick() - start < timeout)
+  {
+    uint8_t byte;
+    uint16_t size;
+    BootSerialReadResult result = BootSerial_Read(BOOT_GATEWAY_BUS_LINK, &byte);
+    if (result == BOOT_SERIAL_EMPTY)
+    {
+      osDelay(1U);
+      continue;
+    }
+    if (result != BOOT_SERIAL_BYTE)
+    {
+      downstream_rx.count = 0U;
+    }
+    if (result == BOOT_SERIAL_RX_LOST)
+    {
+      continue;
+    }
+    size = OtaRoute_ReceiveByte(&downstream_rx, byte);
+    if (size != 0U && OtaRoute_CheckPumpReply(downstream_rx.bytes, size, sequence, (uint8_t)(command | 0x80U)))
+    {
+      return size;
+    }
+  }
+  return 0U;
+}
+
+static uint16_t relay_pump_frame(const uint8_t *frame, uint16_t size, const uint8_t **response)
+{
+  OtaRouteStatus status = OTA_ROUTE_BAD_REQUEST;
+  if (OtaRoute_UnwrapPumpRequest(frame, size, route_inner, sizeof(route_inner)) != 0U)
+  {
+    BootSerial_DiscardInput(BOOT_GATEWAY_BUS_LINK);
+    if (BootSerial_Reply(BOOT_GATEWAY_BUS_LINK, frame, size) == HAL_OK)
+    {
+      uint16_t reply_size = receive_pump_reply(frame[4], route_inner[3]);
+      if (reply_size != 0U)
+      {
+        *response = downstream_rx.bytes;
+        return reply_size;
+      }
+      status = OTA_ROUTE_NO_REPLY;
+    }
+    else
+    {
+      status = OTA_ROUTE_LINK_ERROR;
+    }
+  }
+  *response = route_reply;
+  return OtaRoute_WrapPumpReply(frame[4], status, 0, 0U, route_reply);
+}
+#endif
+
+static uint16_t receive_routed_link(BootInfoReceiver *receiver, BootInfoSession *session,
+                                   const BootDeviceIdentity *device, uint8_t byte,
+                                   uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE], const uint8_t **response)
+{
+  const uint8_t *frame = route_rx.bytes;
+  uint16_t size;
+  uint16_t index;
+  uint16_t reply_size = 0U;
+  uint8_t routed;
+
+  /* Preserve the PC-facing text probe when no binary frame is in progress. */
+  if (route_rx.count == 0U && receiver->allow_text_probe != 0U && byte == '?')
+  {
+    return BootInfo_ReceiveByte(receiver, session, byte, device, reply);
+  }
+  size = OtaRoute_ReceiveByte(&route_rx, byte);
+  if (size == 0U)
+  {
+    return 0U;
+  }
+  routed = frame[3] == OTA_ROUTE_REQUEST;
+  if (routed)
+  {
+#ifdef BOOT_GATEWAY_BUS_LINK
+    return relay_pump_frame(frame, size, response);
+#else
+    size = OtaRoute_UnwrapPumpRequest(frame, size, route_inner, sizeof(route_inner));
+    frame = route_inner;
+#endif
+  }
+  else if (size > BOOT_INFO_MAX_REQUEST_SIZE)
+  {
+    return 0U;
+  }
+  for (index = 0U; index < size; ++index)
+  {
+    reply_size = BootInfo_ReceiveByte(receiver, session, frame[index], device, reply);
+  }
+  if (routed && reply_size != 0U)
+  {
+    *response = route_reply;
+    return OtaRoute_WrapPumpReply(frame[4], OTA_ROUTE_OK, reply, reply_size, route_reply);
+  }
+  return reply_size;
+}
+#endif
 
 #define BOOT_AUTO_START_WINDOW_MS 5000U
 
@@ -39,7 +166,17 @@ void BootService_Run(void)
       BootInfoReceiver *receiver = &receivers[link];
       uint8_t request;
       uint16_t reply_size;
-      BootSerialReadResult result = BootSerial_Read(link, &request);
+      const uint8_t *response = reply;
+      BootSerialReadResult result;
+
+#ifdef BOOT_GATEWAY_BUS_LINK
+      /* The RS485 link is read only while waiting for a relayed reply. */
+      if (link == BOOT_GATEWAY_BUS_LINK)
+      {
+        continue;
+      }
+#endif
+      result = BootSerial_Read(link, &request);
 
       if (result == BOOT_SERIAL_EMPTY)
       {
@@ -49,12 +186,27 @@ void BootService_Run(void)
       if (result == BOOT_SERIAL_NEW_FRAME || result == BOOT_SERIAL_RX_LOST)
       {
         receiver->count = 0U;
+#ifdef BOOT_SERIAL_ROUTE_LINK
+        if (link == BOOT_SERIAL_ROUTE_LINK)
+        {
+          route_rx.count = 0U;
+        }
+#endif
       }
       if (result == BOOT_SERIAL_RX_LOST)
       {
         continue;
       }
-      reply_size = BootInfo_ReceiveByte(receiver, &session, request, &device, reply);
+#ifdef BOOT_SERIAL_ROUTE_LINK
+      if (link == BOOT_SERIAL_ROUTE_LINK)
+      {
+        reply_size = receive_routed_link(receiver, &session, &device, request, reply, &response);
+      }
+      else
+#endif
+      {
+        reply_size = BootInfo_ReceiveByte(receiver, &session, request, &device, reply);
+      }
       if (reply_size == 0U)
       {
         continue;
@@ -62,7 +214,7 @@ void BootService_Run(void)
 
       /* A supported request holds the Bootloader for this boot. */
       auto_start_pending = 0U;
-      if (BootSerial_Reply(link, reply, reply_size) == HAL_OK &&
+      if (BootSerial_Reply(link, response, reply_size) == HAL_OK &&
           receiver->run_requested != 0U)
       {
         BootJump_Request();

@@ -15,6 +15,9 @@ typedef enum {
 
 void BootSerial_Start(void);
 BootSerialReadResult BootSerial_Read(BootSerialLink link, uint8_t *byte);
+#ifdef BOOT_GATEWAY_BUS_LINK
+void BootSerial_DiscardInput(BootSerialLink link);
+#endif
 HAL_StatusTypeDef BootSerial_Reply(BootSerialLink link, const uint8_t *data, uint16_t size);
 
 #endif

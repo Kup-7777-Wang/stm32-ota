@@ -2,6 +2,7 @@
 #include "cmsis_os.h"
 #include "main.h"
 #include "ota_app.h"
+#include "ota_route.h"
 #include "usart.h"
 
 #define HEARTBEAT_INTERVAL_MS 500U
@@ -28,6 +29,10 @@ typedef struct {
 static OtaAppIdentity identity;
 static OtaAppReply reply;
 static uint32_t last_blink;
+static uint32_t last_route_rx;
+static OtaRouteReceiver route_rx;
+static uint8_t route_inner[OTA_APP_MAX_REQUEST_SIZE];
+static uint8_t route_reply[OTA_ROUTE_REPLY_MAX];
 static OtaSerialPort ports[] = {
     { .uart = &huart1, .rs485 = true },
     { .uart = &huart3 }
@@ -96,6 +101,9 @@ static bool receive_byte(OtaSerialPort *port, ReceivedByte *received)
     if (port->rx_lost) {
         port->tail = port->head;
         port->parser.received = 0U;
+        if (port->rs485) {
+            route_rx.count = 0U;
+        }
         port->rx_lost = false;
     } else if (port->tail != port->head) {
         *received = port->queue[port->tail];
@@ -106,10 +114,10 @@ static bool receive_byte(OtaSerialPort *port, ReceivedByte *received)
     return available;
 }
 
-static HAL_StatusTypeDef send_reply(OtaSerialPort *port, const OtaAppReply *response)
+static HAL_StatusTypeDef send_reply(OtaSerialPort *port, const uint8_t *bytes, uint16_t size)
 {
     uint32_t baud = port->uart->Init.BaudRate;
-    uint32_t timeout_ms = UART_REPLY_MARGIN_MS + (response->length * 10000U + baud - 1U) / baud;
+    uint32_t timeout_ms = UART_REPLY_MARGIN_MS + (size * 10000U + baud - 1U) / baud;
     HAL_StatusTypeDef status;
 
     if (port->rs485) {
@@ -117,12 +125,46 @@ static HAL_StatusTypeDef send_reply(OtaSerialPort *port, const OtaAppReply *resp
         HAL_GPIO_WritePin(UASRT1_EN_GPIO_Port, UASRT1_EN_Pin, GPIO_PIN_SET);
     }
     /* HAL_UART_Transmit waits for TC, including the last stop bit. */
-    status = HAL_UART_Transmit(port->uart, response->bytes, (uint16_t)response->length, timeout_ms);
+    status = HAL_UART_Transmit(port->uart, bytes, size, timeout_ms);
     if (port->rs485) {
         HAL_GPIO_WritePin(UASRT1_EN_GPIO_Port, UASRT1_EN_Pin, GPIO_PIN_RESET);
         port->transmitting = false;
     }
     return status;
+}
+
+static uint16_t receive_rs485(OtaApp *parser, ReceivedByte received, const uint8_t **response)
+{
+    const uint8_t *frame = route_rx.bytes;
+    uint16_t size;
+    uint16_t index;
+    bool routed;
+
+    if (received.tick - last_route_rx >= OTA_APP_FRAME_TIMEOUT_MS) {
+        route_rx.count = 0U;
+    }
+    last_route_rx = received.tick;
+    size = OtaRoute_ReceiveByte(&route_rx, received.byte);
+    if (size == 0U) {
+        return 0U;
+    }
+    routed = frame[3] == OTA_ROUTE_REQUEST;
+    if (routed) {
+        size = OtaRoute_UnwrapPumpRequest(frame, size, route_inner, sizeof(route_inner));
+        frame = route_inner;
+    } else if (size > OTA_APP_MAX_REQUEST_SIZE) {
+        return 0U;
+    }
+    for (index = 0U; index < size; ++index) {
+        if (OtaApp_ReceiveByte(parser, frame[index], received.tick, &reply)) {
+            if (routed) {
+                *response = route_reply;
+                return OtaRoute_WrapPumpReply(frame[4], OTA_ROUTE_OK, reply.bytes, (uint16_t)reply.length, route_reply);
+            }
+            return (uint16_t)reply.length;
+        }
+    }
+    return 0U;
 }
 
 static bool can_enter_bootloader(void *context)
@@ -173,13 +215,19 @@ void IC1000_OtaPoll(void)
     for (index = 0U; index < sizeof(ports) / sizeof(ports[0]); ++index) {
         OtaSerialPort *port = &ports[index];
         ReceivedByte received;
+        const uint8_t *response = reply.bytes;
+        uint16_t size = 0U;
 
         if (!receive_byte(port, &received)) {
             continue;
         }
         had_input = true;
-        if (OtaApp_ReceiveByte(&port->parser, received.byte, received.tick, &reply) &&
-            send_reply(port, &reply) == HAL_OK && reply.reset_after_tx) {
+        if (port->rs485) {
+            size = receive_rs485(&port->parser, received, &response);
+        } else if (OtaApp_ReceiveByte(&port->parser, received.byte, received.tick, &reply)) {
+            size = (uint16_t)reply.length;
+        }
+        if (size != 0U && send_reply(port, response, size) == HAL_OK && reply.reset_after_tx) {
             NVIC_SystemReset();
         }
     }
