@@ -226,18 +226,19 @@ public partial class MainWindow
     private void RefreshUpgradeTarget()
     {
         PlanRow? active = _cancellation is not null
-            ? _rows.FirstOrDefault(row => row.Status is "进行中" or "写入中" or "校验中" or "待确认")
+            ? _rows.FirstOrDefault(row => row.Status is "进行中" or "等待设备" or "写入中" or "校验中" or "待确认")
             : null;
         PlanRow? row = active
             ?? PlanGrid.SelectedItem as PlanRow
+            ?? DirectRow
             ?? (_rows.Count == 1 ? _rows[0] : null);
         ProductTopologyChoice? choice = ProfilePicker.SelectedItem as ProductTopologyChoice;
         F103DetectedDevice? device = _device;
 
         TargetName.Text = _instrument?.Model ?? (device is not null ? device.Board.GetDisplayName() : choice?.Name) ?? "待识别";
-        TargetChip.Text = row?.Chip ?? (device is not null ? "STM32F103" : choice?.Topology.Root.Chip) ?? "—";
+        TargetChip.Text = row?.Chip ?? device?.BootInfo?.Chip.ToString() ?? choice?.Topology.Root.Chip ?? "—";
         TargetModule.Text = row?.Route ?? (device is not null ? $"{device.Board.GetDisplayName()} · {device.NodeId}" : "—");
-        Version? current = row?.Module is InstrumentModule module && module.Address != device?.NodeId ? null : device?.AppVersion;
+        Version? current = row is null || row.Module?.Address == device?.NodeId ? device?.AppVersion : null;
         TargetVersionCaption.Text = row?.TargetVersion is not null ? "目标固件版本" : "当前 APP 版本";
         TargetVersion.Text = (row?.TargetVersion ?? current)?.ToString() ?? "未识别";
         TargetImage.Text = row?.ImagePath is string path ? DescribeImage(path) : "—";
@@ -266,7 +267,7 @@ public partial class MainWindow
             : device.InBootloader ? "Bootloader" : "APP";
         DeviceDetails.ItemsSource = new[]
         {
-            new DetailLine("芯片", device is null ? "—" : "STM32F103"),
+            new DetailLine("芯片", device is null ? "—" : (device.BootInfo?.Chip ?? SelectedChip).ToString()),
             new DetailLine("APP 版本", device?.AppVersion?.ToString() ?? "—"),
             new DetailLine("设备状态", mode),
             new DetailLine("Flash 容量", device?.BootInfo is F103BootInfo info ? $"{info.FlashKiB} KiB" : "—"),

@@ -4,13 +4,18 @@ public sealed record InstrumentModule(string NodeId, ushort Address, BoardType B
 
 public sealed record InstrumentUpgradeStep(UpgradeStep Step, InstrumentModule Module);
 
-/// <summary>The fixed board and firmware slots of a physical instrument.</summary>
+/// <summary>The currently available board and firmware slots of a physical instrument.</summary>
 public sealed class InstrumentUpgradeProfile
 {
     private static readonly InstrumentUpgradeProfile Ic1000Pump = new(
         "IC1000-PUMP",
         new ProductProfile("ic1000-pump", "IC1000-PUMP", new UpgradeNode("103", "STM32F103", "串口", [])),
         [new("103", 103, BoardType.Ic1000HighPressurePump, "IC1000-PUMP.bin")]);
+
+    private static readonly InstrumentUpgradeProfile Ic1000Host = new(
+        "IC1000-主控板",
+        ProductProfiles.All.Single(profile => profile.Id == "ic1000-host"),
+        [new("ic1000-host", 107, BoardType.Ic1000Host, "IC1000-HOST.bin")]);
 
     public string Model { get; }
     public InstrumentModule EntryModule { get; }
@@ -22,11 +27,16 @@ public sealed class InstrumentUpgradeProfile
         var byNode = modules.ToDictionary(module => module.NodeId, StringComparer.Ordinal);
         EntryModule = byNode[topology.Root.Id];
         Steps = Array.AsReadOnly(UpgradePlan.Build(topology)
+            .Where(step => byNode.ContainsKey(step.Node.Id))
             .Select(step => new InstrumentUpgradeStep(step, byNode[step.Node.Id])).ToArray());
     }
 
-    public static InstrumentUpgradeProfile? FindByEntryBoard(BoardType board) =>
-        board == Ic1000Pump.EntryModule.Board ? Ic1000Pump : null;
+    public static InstrumentUpgradeProfile? FindByEntryBoard(BoardType board) => board switch
+    {
+        BoardType.Ic1000HighPressurePump => Ic1000Pump,
+        BoardType.Ic1000Host => Ic1000Host,
+        _ => null
+    };
 
     public IReadOnlyDictionary<string, string> FindFirmwareFiles(string folder)
     {

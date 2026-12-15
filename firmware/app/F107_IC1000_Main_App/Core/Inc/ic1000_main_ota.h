@@ -1,0 +1,11 @@
+#ifndef IC1000_MAIN_OTA_H
+#define IC1000_MAIN_OTA_H
+
+#define IC1000_MAIN_APP_VERSION_MAJOR 1U
+#define IC1000_MAIN_APP_VERSION_MINOR 0U
+#define IC1000_MAIN_APP_VERSION_PATCH 0U
+
+void IC1000_MainOtaInit(void);
+void IC1000_MainOtaPoll(void);
+
+#endif

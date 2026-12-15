@@ -27,20 +27,40 @@ if (args is ["ports"])
     }
 }
 
-if (args is ["probe-f103" or "info-f103" or "identify-f103", string portName])
+if (args is ["probe-f103" or "info-f103" or "identify-f103" or "identify-f107" or "run-f107", string portName])
 {
     try
     {
         string result = args[0] switch
         {
             "identify-f103" => F103SerialProbe.Identify(portName).ToString(),
+            "identify-f107" => F103SerialProbe.Identify(portName, chip: OtaChip.STM32F107).ToString(),
             "info-f103" => F103SerialProbe.ReadInfo(portName).ToString(),
+            "run-f107" => FormatF107Launch(F103SerialProbe.RunApp(portName, BoardType.Ic1000Host, expectedNode: 107)),
             _ => F103SerialProbe.Check(portName)
         };
         Console.WriteLine(result);
         return 0;
     }
     catch (Exception error) when (error is IOException or InvalidDataException
+        or ArgumentException or PlatformNotSupportedException)
+    {
+        Console.Error.WriteLine(error.Message);
+        return 1;
+    }
+}
+
+if (args is ["check-f107" or "write-f107", string hostPort, string hostImage])
+{
+    try
+    {
+        if (args[0] == "write-f107")
+            return WriteImage(hostPort, BoardType.Ic1000Host, hostImage, expectedNode: 107);
+
+        Console.WriteLine(F103SerialProbe.CheckImage(hostPort, BoardType.Ic1000Host, hostImage, expectedNode: 107));
+        return 0;
+    }
+    catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
         or ArgumentException or PlatformNotSupportedException)
     {
         Console.Error.WriteLine(error.Message);
@@ -59,7 +79,7 @@ if (args is ["check-f103" or "write-f103", string checkPort, string board, strin
     try
     {
         if (args[0] == "write-f103")
-            return WriteF103(checkPort, (BoardType)boardNumber, imagePath);
+            return WriteImage(checkPort, (BoardType)boardNumber, imagePath);
 
         Console.WriteLine(F103SerialProbe.CheckImage(checkPort, (BoardType)boardNumber, imagePath));
         return 0;
@@ -133,7 +153,10 @@ void Cancel(object? sender, ConsoleCancelEventArgs eventArgs)
     cancellation.Cancel();
 }
 
-static int WriteF103(string port, BoardType board, string imagePath)
+static string FormatF107Launch(F103ImageInfo image) =>
+    $"RUN_APP 已应答 · 镜像 {image.Size:N0} 字节 · CRC32 {image.Crc32:X8}";
+
+static int WriteImage(string port, BoardType board, string imagePath, ushort? expectedNode = null)
 {
     using var cancellation = new CancellationTokenSource();
     void CancelWrite(object? sender, ConsoleCancelEventArgs args)
@@ -150,7 +173,7 @@ static int WriteF103(string port, BoardType board, string imagePath)
         {
             if (done % 2048 == 0 || done == total)
                 Console.WriteLine($"已写入 {done:N0} / {total:N0} 字节");
-        }, cancellation.Token);
+        }, cancellation.Token, expectedNode: expectedNode);
 
         Console.WriteLine($"Flash 回读校验通过 · 模块 {result.Device.NodeId} · 底板 {board.GetDisplayName()}");
         Console.WriteLine($"镜像 {result.Image.Size:N0} 字节 · CRC32 {result.Image.Crc32:X8}");
@@ -176,6 +199,10 @@ static void PrintUsage() =>
           identify-f103 <COM>
           check-f103 <COM> <board-type> <image.bin>
           write-f103 <COM> <board-type> <image.bin>
+          identify-f107 <COM>
+          check-f107 <COM> <image.bin>
+          write-f107 <COM> <image.bin>
+          run-f107 <COM>
           profiles
           plan <profile>
           simulate <profile> [--fail <node>]

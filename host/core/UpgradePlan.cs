@@ -8,19 +8,20 @@ public static class UpgradePlan
     {
         var steps = new List<UpgradeStep>();
         var addresses = new HashSet<string>(StringComparer.Ordinal);
-        Visit(profile.Root, "PC");
+        Visit(profile.Root, "PC", "PC");
         return steps.AsReadOnly();
 
-        void Visit(UpgradeNode node, string parentRoute)
+        void Visit(UpgradeNode node, string parentRoute, string parentName)
         {
             if (!addresses.Add(node.Id))
                 throw new ArgumentException($"拓扑中的节点地址重复：{node.Id}", nameof(profile));
 
-            string route = $"{parentRoute} → {node.Id}";
+            string name = node.Name ?? node.Id;
+            string route = $"{parentRoute} → {name}";
             foreach (UpgradeNode child in node.Children)
-                Visit(child, route);
+                Visit(child, route, name);
 
-            steps.Add(new UpgradeStep(node, route));
+            steps.Add(new UpgradeStep(node, profile.ShowDirectRoutes ? $"{parentName} → {name}" : route));
         }
     }
 }

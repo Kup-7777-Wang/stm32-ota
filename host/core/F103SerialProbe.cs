@@ -31,33 +31,35 @@ public static class F103SerialProbe
         return reply;
     });
 
-    public static F103BootInfo ReadInfo(string portName, int baudRate = DefaultBaudRate) => Exchange(portName, baudRate, port =>
+    public static F103BootInfo ReadInfo(string portName, int baudRate = DefaultBaudRate,
+        OtaChip chip = OtaChip.STM32F103) => Exchange(portName, baudRate, port =>
     {
         byte sequence = (byte)Random.Shared.Next(256);
         byte[] reply = ExchangeFrame(port, BootInfoFrame.CreateRequest(sequence), BootInfoFrame.ReplySize);
-        return BootInfoFrame.ParseReply(reply, sequence);
+        return BootInfoFrame.ParseReply(reply, sequence, chip);
     });
 
-    public static F103DeviceIdentity Identify(string portName, int baudRate = DefaultBaudRate) =>
-        Exchange(portName, baudRate, ReadIdentity);
+    public static F103DeviceIdentity Identify(string portName, int baudRate = DefaultBaudRate,
+        OtaChip chip = OtaChip.STM32F103) =>
+        Exchange(portName, baudRate, port => ReadIdentity(port, chip));
 
     public static F103BootInfo WaitForBootloader(string portName, CancellationToken cancellationToken,
-        int baudRate = DefaultBaudRate) =>
-        Exchange(portName, baudRate, port => WaitForBootloader(port, cancellationToken));
+        int baudRate = DefaultBaudRate, OtaChip chip = OtaChip.STM32F103) =>
+        Exchange(portName, baudRate, port => WaitForBootloader(port, cancellationToken, chip));
 
     public static F103DetectedDevice DiscoverDevice(string portName, CancellationToken cancellationToken,
-        int baudRate = DefaultBaudRate) =>
+        int baudRate = DefaultBaudRate, OtaChip chip = OtaChip.STM32F103) =>
         Exchange(portName, baudRate, port =>
         {
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                F103DeviceIdentity? boot = ProbeBootIdentity(port);
+                F103DeviceIdentity? boot = ProbeBootIdentity(port, chip);
                 if (boot?.Board is BoardType board)
                     return new F103DetectedDevice(board, boot.NodeId, boot.Uid, InBootloader: true, BootInfo: boot.BootInfo);
 
                 cancellationToken.ThrowIfCancellationRequested();
-                F103AppIdentity? app = ProbeAppIdentity(port);
+                F103AppIdentity? app = ProbeAppIdentity(port, chip);
                 if (app is not null)
                     return new F103DetectedDevice(app.Board, app.NodeId, app.Uid, InBootloader: false,
                         AppVersion: app.AppVersion);
@@ -115,9 +117,10 @@ public static class F103SerialProbe
     }
 
     public static F103ImageCheckResult WriteImage(string portName, BoardType expectedBoard, string path,
-        Action<uint, uint> progress, CancellationToken cancellationToken, int baudRate = DefaultBaudRate) =>
+        Action<uint, uint> progress, CancellationToken cancellationToken, int baudRate = DefaultBaudRate,
+        ushort? expectedNode = null) =>
         WriteImage(portName, expectedBoard, path, progress, cancellationToken,
-            waitForBootloader: false, runAfterWrite: false, baudRate: baudRate);
+            waitForBootloader: false, runAfterWrite: false, expectedNode: expectedNode, baudRate: baudRate);
 
     public static F103ImageCheckResult UpgradeImage(string portName, BoardType expectedBoard, string path,
         bool runAfterWrite, Action<uint, uint> progress, CancellationToken cancellationToken,
@@ -133,8 +136,9 @@ public static class F103SerialProbe
         int baudRate = DefaultBaudRate)
     {
         ValidateBoard(expectedBoard);
+        OtaChip chip = ChipForBoard(expectedBoard);
         byte[] data = F103ImageInfo.ReadImage(path);
-        ValidateVectors(data);
+        ValidateVectors(data, chip);
         F103ImageInfo image = F103ImageInfo.Calculate(data);
         Version? expectedVersion = F103FirmwareManifest.ReadExpectedVersion(path, expectedBoard, image);
         cancellationToken.ThrowIfCancellationRequested();
@@ -145,7 +149,7 @@ public static class F103SerialProbe
             if (expectedNode is ushort node)
                 attachedTarget = CaptureBootloader(port, expectedBoard, node, cancellationToken, BootloaderWaitMs, expectedUid);
             else if (waitForBootloader)
-                WaitForBootloader(port, cancellationToken);
+                WaitForBootloader(port, cancellationToken, chip);
 
             F103ImageCheckResult verified = CheckAttachedImage(port, expectedBoard, image, attachedTarget);
             if (verified.Device.BootInfo.BootloaderVersion < FirstWritableBootloader ||
@@ -256,18 +260,22 @@ public static class F103SerialProbe
         }
     }
 
-    private static void ValidateVectors(ReadOnlySpan<byte> data)
+    private static OtaChip ChipForBoard(BoardType board) =>
+        board == BoardType.Ic1000Host ? OtaChip.STM32F107 : OtaChip.STM32F103;
+
+    private static void ValidateVectors(ReadOnlySpan<byte> data, OtaChip chip)
     {
         if ((uint)data.Length > ImageCapacity)
-            throw new InvalidDataException($"镜像超过 F103 APP 分区容量 {ImageCapacity:N0} 字节。");
+            throw new InvalidDataException($"镜像超过 {chip} APP 分区容量 {ImageCapacity:N0} 字节。");
 
         uint stack = BinaryPrimitives.ReadUInt32LittleEndian(data);
         uint reset = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
         uint entry = reset & ~1U;
-        if (stack is <= 0x20000000 or > 0x2000C000 || (stack & 7) != 0 ||
+        uint sramEnd = chip == OtaChip.STM32F107 ? 0x20010000U : 0x2000C000U;
+        if (stack <= 0x20000000 || stack > sramEnd || (stack & 7) != 0 ||
             (reset & 1) == 0 || entry < ImageStart + 8 || entry > ImageStart + (uint)data.Length - 2)
         {
-            throw new InvalidDataException($"镜像向量表无效。请选择按 0x{ImageStart:X8} 链接的 F103 APP 镜像。");
+            throw new InvalidDataException($"镜像向量表无效。请选择按 0x{ImageStart:X8} 链接的 {chip} APP 镜像。");
         }
     }
 
@@ -290,7 +298,7 @@ public static class F103SerialProbe
 
     private static F103DeviceIdentity ReadTarget(SerialPort port, BoardType expectedBoard)
     {
-        F103DeviceIdentity target = ReadIdentity(port);
+        F103DeviceIdentity target = ReadIdentity(port, ChipForBoard(expectedBoard));
         if (target.Board is not BoardType board)
             throw new InvalidDataException("目标固件未报告底板类型，请先更新 Bootloader。");
         if (board != expectedBoard)
@@ -332,7 +340,7 @@ public static class F103SerialProbe
             while (!cancellationToken.IsCancellationRequested && deadline.ElapsedMilliseconds < AppConfirmationTimeoutMs)
             {
                 // Query APP only. A Bootloader query could hold the board in upgrade mode.
-                F103AppIdentity? app = ProbeAppIdentity(port);
+                F103AppIdentity? app = ProbeAppIdentity(port, target.BootInfo.Chip);
                 if (app is not null)
                     return F103AppLaunchResult.Check(image, target, app, expectedVersion);
                 cancellationToken.WaitHandle.WaitOne(100);
@@ -350,11 +358,12 @@ public static class F103SerialProbe
         CancellationToken cancellationToken, int? timeoutMs, string? expectedUid)
     {
         var deadline = Stopwatch.StartNew();
+        OtaChip chip = ChipForBoard(expectedBoard);
         string? appUid = null;
         while (timeoutMs is null || deadline.ElapsedMilliseconds < timeoutMs.Value)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            F103DeviceIdentity? boot = ProbeBootIdentity(port);
+            F103DeviceIdentity? boot = ProbeBootIdentity(port, chip);
             cancellationToken.ThrowIfCancellationRequested();
             if (boot is not null)
             {
@@ -367,7 +376,7 @@ public static class F103SerialProbe
 
             if (appUid is null)
             {
-                F103AppIdentity? app = ProbeAppIdentity(port);
+                F103AppIdentity? app = ProbeAppIdentity(port, chip);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (app is not null)
                 {
@@ -384,13 +393,13 @@ public static class F103SerialProbe
         throw new IOException("未在 30 秒内锁定目标 Bootloader。已运行旧版 APP 时，可在等待期间按复位键。");
     }
 
-    private static F103DeviceIdentity? ProbeBootIdentity(SerialPort port) =>
+    private static F103DeviceIdentity? ProbeBootIdentity(SerialPort port, OtaChip chip = OtaChip.STM32F103) =>
         ProbeIdentity(port, BootInfoFrame.CreateBoardIdentityRequest, BootInfoFrame.BoardIdentityReplySize,
-            (frame, sequence) => BootInfoFrame.ParseBoardIdentityReply(frame, sequence));
+            (frame, sequence) => BootInfoFrame.ParseBoardIdentityReply(frame, sequence, chip));
 
-    private static F103AppIdentity? ProbeAppIdentity(SerialPort port) =>
+    private static F103AppIdentity? ProbeAppIdentity(SerialPort port, OtaChip chip = OtaChip.STM32F103) =>
         ProbeIdentity(port, BootInfoFrame.CreateAppIdentityRequest, BootInfoFrame.AppIdentityReplySize,
-            (frame, sequence) => BootInfoFrame.ParseAppIdentityReply(frame, sequence));
+            (frame, sequence) => BootInfoFrame.ParseAppIdentityReply(frame, sequence, chip));
 
     private static void ValidateExpectedUid(string? expectedUid, string actualUid)
     {
@@ -439,7 +448,8 @@ public static class F103SerialProbe
                 $"收到的底板为 {(ushort?)actualBoard}，模块 {actualNode}。");
     }
 
-    private static F103BootInfo WaitForBootloader(SerialPort port, CancellationToken cancellationToken)
+    private static F103BootInfo WaitForBootloader(SerialPort port, CancellationToken cancellationToken,
+        OtaChip chip = OtaChip.STM32F103)
     {
         var deadline = Stopwatch.StartNew();
         while (deadline.ElapsedMilliseconds < BootloaderWaitMs)
@@ -452,7 +462,7 @@ public static class F103SerialProbe
                 byte[] reply = ExchangeFrame(port, BootInfoFrame.CreateRequest(sequence), BootInfoFrame.ReplySize,
                     timeoutMs: BootloaderPollMs);
                 cancellationToken.ThrowIfCancellationRequested();
-                return BootInfoFrame.ParseReply(reply, sequence);
+                return BootInfoFrame.ParseReply(reply, sequence, chip);
             }
             catch (Exception error) when (error is TimeoutException or InvalidDataException)
             {
@@ -462,22 +472,22 @@ public static class F103SerialProbe
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        throw new IOException("30 秒内未收到 F103 Bootloader 应答。请检查串口连接并在等待期间按下复位键。");
+        throw new IOException($"30 秒内未收到 {chip} Bootloader 应答。请检查串口连接并在等待期间按下复位键。");
     }
 
-    private static F103DeviceIdentity ReadIdentity(SerialPort port)
+    private static F103DeviceIdentity ReadIdentity(SerialPort port, OtaChip chip)
     {
         byte sequence = (byte)Random.Shared.Next(256);
         byte[] reply = ExchangeFrame(port, BootInfoFrame.CreateBoardIdentityRequest(sequence),
             BootInfoFrame.BoardIdentityReplySize, allowNoReply: true);
         if (reply.Length > 0)
-            return BootInfoFrame.ParseBoardIdentityReply(reply, sequence);
+            return BootInfoFrame.ParseBoardIdentityReply(reply, sequence, chip);
 
         // Older firmware ignores IDENTIFY_BOARD. Retry using the original identity request.
         sequence = unchecked((byte)(sequence + 1));
         port.DiscardInBuffer();
         reply = ExchangeFrame(port, BootInfoFrame.CreateIdentityRequest(sequence), BootInfoFrame.IdentityReplySize);
-        return BootInfoFrame.ParseIdentityReply(reply, sequence);
+        return BootInfoFrame.ParseIdentityReply(reply, sequence, chip);
     }
 
     private static byte[] ExchangeFrame(SerialPort port, byte[] request, int replySize,

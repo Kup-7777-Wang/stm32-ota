@@ -1,0 +1,12 @@
+; Keep the Bootloader and its state page below the APP image.
+LR_APP 0x08010800 0x0002F800 {
+    ER_APP 0x08010800 0x0002F800 {
+        *.o (RESET, +First)
+        *(InRoot$$Sections)
+        .ANY (+RO)
+        .ANY (+XO)
+    }
+    RW_SRAM 0x20000000 0x00010000 {
+        .ANY (+RW +ZI)
+    }
+}

@@ -6,6 +6,7 @@ public enum InstrumentType : ushort
 {
     F429Network = 0x0001,
     DualF107 = 0x0002,
+    Ic1000Host = 0x0003,
     F103Bench = 0x7FFF
 }
 
@@ -18,10 +19,18 @@ public enum ModuleRole : ushort
     F107Leaf = 0x0005
 }
 
+public enum OtaChip : ushort
+{
+    STM32F103 = 0x0103,
+    STM32F107 = 0x0107
+}
+
 public sealed record F103BootInfo(Version BootloaderVersion, ushort FlashKiB)
 {
+    public OtaChip Chip { get; init; } = OtaChip.STM32F103;
+
     public override string ToString() =>
-        $"STM32F103 · Bootloader {BootloaderVersion} · Flash {FlashKiB} KiB";
+        $"{Chip} · Bootloader {BootloaderVersion} · Flash {FlashKiB} KiB";
 }
 
 public sealed record F103AppIdentity(BoardType Board, ushort NodeId, string Uid, Version AppVersion);
@@ -37,6 +46,7 @@ public sealed record F103DeviceIdentity(
         {
             InstrumentType.F429Network => "F429 网口多模块",
             InstrumentType.DualF107 => "双 F107 串口",
+            InstrumentType.Ic1000Host => "IC1000-主控板",
             InstrumentType.F103Bench => "F103 联调仪器",
             _ => Instrument.ToString()
         };
@@ -96,13 +106,14 @@ public static class BootInfoFrame
     public static byte[] CreateRunAppRequest(byte sequence) => CreateRequest(RunAppRequest, sequence);
     public static byte[] CreateAppIdentityRequest(byte sequence) => CreateRequest(AppIdentifyRequest, sequence);
 
-    public static F103AppIdentity ParseAppIdentityReply(ReadOnlySpan<byte> frame, byte sequence)
+    public static F103AppIdentity ParseAppIdentityReply(ReadOnlySpan<byte> frame, byte sequence,
+        OtaChip chip = OtaChip.STM32F103)
     {
         ReadOnlySpan<byte> payload = ValidateReply(frame, sequence, AppIdentifyRequest, BoardIdentityPayloadSize);
-        if (BinaryPrimitives.ReadUInt16LittleEndian(payload) != 0x0103 || payload[2] != 2)
-            throw new InvalidDataException("APP_IDENTIFY 未报告 F103 APP 运行模式。");
+        if (BinaryPrimitives.ReadUInt16LittleEndian(payload) != (ushort)chip || payload[2] != 2)
+            throw new InvalidDataException($"APP_IDENTIFY 未报告 {chip} APP 运行模式。");
 
-        var identity = ReadIdentityFields(payload);
+        var identity = ReadIdentityFields(payload, chip);
         return new F103AppIdentity(ReadBoard(payload), identity.NodeId, identity.Uid,
             new Version(payload[3], payload[4], payload[5]));
     }
@@ -151,16 +162,19 @@ public static class BootInfoFrame
         return new F103ImageInfo(size, BinaryPrimitives.ReadUInt32LittleEndian(payload[5..]));
     }
 
-    public static F103BootInfo ParseReply(ReadOnlySpan<byte> frame, byte sequence) =>
-        ReadBootInfo(ValidateReply(frame, sequence, InfoRequest, InfoPayloadSize));
+    public static F103BootInfo ParseReply(ReadOnlySpan<byte> frame, byte sequence,
+        OtaChip chip = OtaChip.STM32F103) =>
+        ReadBootInfo(ValidateReply(frame, sequence, InfoRequest, InfoPayloadSize), chip);
 
-    public static F103DeviceIdentity ParseIdentityReply(ReadOnlySpan<byte> frame, byte sequence) =>
-        ReadIdentity(ValidateReply(frame, sequence, IdentifyRequest, IdentityPayloadSize));
+    public static F103DeviceIdentity ParseIdentityReply(ReadOnlySpan<byte> frame, byte sequence,
+        OtaChip chip = OtaChip.STM32F103) =>
+        ReadIdentity(ValidateReply(frame, sequence, IdentifyRequest, IdentityPayloadSize), chip);
 
-    public static F103DeviceIdentity ParseBoardIdentityReply(ReadOnlySpan<byte> frame, byte sequence)
+    public static F103DeviceIdentity ParseBoardIdentityReply(ReadOnlySpan<byte> frame, byte sequence,
+        OtaChip chip = OtaChip.STM32F103)
     {
         ReadOnlySpan<byte> payload = ValidateReply(frame, sequence, IdentifyBoardRequest, BoardIdentityPayloadSize);
-        return ReadIdentity(payload) with { Board = ReadBoard(payload) };
+        return ReadIdentity(payload, chip) with { Board = ReadBoard(payload) };
     }
 
     private static BoardType ReadBoard(ReadOnlySpan<byte> payload)
@@ -286,15 +300,15 @@ public static class BootInfoFrame
         return capacity;
     }
 
-    private static F103DeviceIdentity ReadIdentity(ReadOnlySpan<byte> payload)
+    private static F103DeviceIdentity ReadIdentity(ReadOnlySpan<byte> payload, OtaChip chip)
     {
-        F103BootInfo info = ReadBootInfo(payload);
-        var target = ReadIdentityFields(payload);
+        F103BootInfo info = ReadBootInfo(payload, chip);
+        var target = ReadIdentityFields(payload, chip);
         return new F103DeviceIdentity(info, target.Instrument, target.Role, target.NodeId, target.Uid);
     }
 
     private static (InstrumentType Instrument, ModuleRole Role, ushort NodeId, string Uid)
-        ReadIdentityFields(ReadOnlySpan<byte> payload)
+        ReadIdentityFields(ReadOnlySpan<byte> payload, OtaChip chip)
     {
         var instrument = (InstrumentType)BinaryPrimitives.ReadUInt16LittleEndian(payload[8..]);
         var role = (ModuleRole)BinaryPrimitives.ReadUInt16LittleEndian(payload[10..]);
@@ -303,11 +317,17 @@ public static class BootInfoFrame
 
         if (!Enum.IsDefined(instrument))
             throw new InvalidDataException($"握手回包包含未知仪器类型 0x{(ushort)instrument:X4}。");
-        if (instrument is not (InstrumentType.F429Network or InstrumentType.F103Bench) ||
-            role != ModuleRole.F103Leaf || nodeId == 0)
+        bool supportedTarget = chip switch
+        {
+            OtaChip.STM32F103 => instrument is (InstrumentType.F429Network or InstrumentType.F103Bench) &&
+                role == ModuleRole.F103Leaf,
+            OtaChip.STM32F107 => instrument == InstrumentType.Ic1000Host && role == ModuleRole.F107Gateway,
+            _ => false
+        };
+        if (!supportedTarget || nodeId == 0)
         {
             throw new InvalidDataException(
-                $"F103 模块身份无效（仪器 0x{(ushort)instrument:X4}，角色 0x{(ushort)role:X4}，编号 {nodeId}）。");
+                $"{chip} 模块身份无效（仪器 0x{(ushort)instrument:X4}，角色 0x{(ushort)role:X4}，编号 {nodeId}）。");
         }
         if (uid.IndexOfAnyExcept((byte)0) < 0 || uid.IndexOfAnyExcept((byte)0xFF) < 0)
             throw new InvalidDataException("设备报告的芯片 UID 无效。");
@@ -357,16 +377,16 @@ public static class BootInfoFrame
         return frame.Slice(HeaderSize, payloadSize);
     }
 
-    private static F103BootInfo ReadBootInfo(ReadOnlySpan<byte> payload)
+    private static F103BootInfo ReadBootInfo(ReadOnlySpan<byte> payload, OtaChip chip)
     {
-        if (BinaryPrimitives.ReadUInt16LittleEndian(payload) != 0x0103 || payload[2] != 1)
-            throw new InvalidDataException("目标设备未报告为 F103 Bootloader。");
+        if (BinaryPrimitives.ReadUInt16LittleEndian(payload) != (ushort)chip || payload[2] != 1)
+            throw new InvalidDataException($"目标设备未报告为 {chip} Bootloader。");
 
         ushort flashKiB = BinaryPrimitives.ReadUInt16LittleEndian(payload[6..]);
         if (flashKiB is 0 or ushort.MaxValue)
             throw new InvalidDataException("目标设备报告的 Flash 容量无效。");
 
-        return new F103BootInfo(new Version(payload[3], payload[4], payload[5]), flashKiB);
+        return new F103BootInfo(new Version(payload[3], payload[4], payload[5]), flashKiB) { Chip = chip };
     }
 
     private static ushort Crc16(ReadOnlySpan<byte> bytes)

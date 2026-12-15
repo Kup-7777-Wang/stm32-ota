@@ -296,7 +296,13 @@
                                 </StackPanel>
                                 <StackPanel x:Name="BaudRatePanel" Width="86" Margin="12,0,0,0">
                                     <TextBlock Text="波特率" Style="{StaticResource Label}" />
-                                    <ComboBox x:Name="BaudRatePicker" AutomationProperties.Name="波特率" />
+                                    <Grid>
+                                        <ComboBox x:Name="BaudRatePicker" AutomationProperties.Name="波特率" />
+                                        <Border x:Name="FixedBaudRate" Visibility="Collapsed" Height="33" Padding="9,0"
+                                                BorderThickness="1" BorderBrush="{StaticResource Line}" Background="{StaticResource Soft}" CornerRadius="6">
+                                            <TextBlock x:Name="FixedBaudLabel" VerticalAlignment="Center" />
+                                        </Border>
+                                    </Grid>
                                 </StackPanel>
                                 <StackPanel Width="132" Margin="12,0,0,0">
                                     <TextBlock Text="连接状态" Style="{StaticResource Label}" />
@@ -439,7 +445,7 @@
                                     </Grid>
                                     <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource Line}" Margin="0,10,0,0" Padding="0,8,0,0">
                                         <DockPanel>
-                                            <TextBlock DockPanel.Dock="Left" Text="总体升级进度" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                            <TextBlock x:Name="DashboardProgressLabel" DockPanel.Dock="Left" Text="总体升级进度" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" />
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                                                 <TextBlock x:Name="DashboardPercent" Text="0%" FontSize="29" FontWeight="Bold"
                                                            MinWidth="73" TextAlignment="Center" VerticalAlignment="Center" />
@@ -488,6 +494,7 @@
                                             <DataGridTemplateColumn.CellTemplate>
                                                 <DataTemplate>
                                                     <Button Click="OnChooseImage" Style="{StaticResource ImageChooser}" ToolTip="{Binding FirmwareTooltip}"
+                                                            IsEnabled="{Binding CanSelectFirmware}" ToolTipService.ShowOnDisabled="True"
                                                             AutomationProperties.Name="选择模块 BIN">
                                                         <DockPanel>
                                                             <TextBlock DockPanel.Dock="Left" Text="&#xE8A5;" FontFamily="Segoe MDL2 Assets"
