@@ -35,7 +35,7 @@ dotnet run --project cli --no-build -- simulate f429-network --fail 407-01/103-0
 { "board": 16, "size": 1632, "crc32": "44E4F865", "version": "1.0.0" }
 ```
 
-仪器配置由入口底板、固定拓扑、模块地址和 BIN 文件名组成。当前实板写入支持 IC1000-PUMP 单板。其他底板可显示已识别身份，加入实际模块清单和对应传输后再启用实板升级。升级操作结束后，重新选择模块或镜像可开始下一次自动握手。APP 接入字段见 [协议 v1](../protocol/v1.md)。
+仪器配置由入口底板、固定拓扑、模块地址和 BIN 文件名组成。当前支持高压泵直连、主控板直连，以及经主控板升级高压泵。升级操作结束后，重新选择模块或镜像可开始下一次自动握手。APP 接入字段见 [协议 v1](../protocol/v1.md)。
 
 也可单独使用「等待设备」「检测串口」「识别模块」「读取设备」「预检镜像」「写入镜像」「启动 APP」逐步联调。「写入镜像」在 Flash 回读校验后停在 Bootloader。「启动 APP」需要 Bootloader 0.7.0 或更新版本。
 
@@ -53,15 +53,19 @@ CLI 先握手和预检，再分块写入并等待整镜像回读校验。通过�
 
 ## 通过 IC1000 主控板升级高压泵
 
-1. 首次部署用 ST-Link 更新泵板 Bootloader 至 0.9.1，再走已验证的直连方式升级泵板 APP 至 1.0.3。主控板也通过直连更新 APP 至 1.0.1 并启动 APP。
-2. 上位机连接主控板 USART1（115200 8N1）。主控板 USART3 通过 RS485 连接泵板 USART1（9600 8N1）。首轮联调只连接泵板，确认后再接回淋洗液板。
-3. 在 `host` 目录运行以下命令。`COM5` 换成主控板的实际 COM 口，镜像选择泵板的 `IC1000-PUMP.bin`。
+1. 实板验收使用主控板 Bootloader 0.9.2、泵板 Bootloader 0.9.1 和泵板 APP 1.0.3。
+2. 上位机连接主控板 USART1（115200 8N1）。主控板 USART3 通过 RS485 连接泵板 USART1（9600 8N1）。
+3. 在 WPF 中选择「IC1000-主控板」和主控板的 COM 口。识别主控板后，选中「IC1000-高压泵」行。开启自动识别时，界面会锁定主控板 Bootloader 并识别泵板。也可用「高级」里的「识别泵板」手动发起。
+4. 为泵板选择 `IC1000-PUMP.bin`，或从固件目录匹配，再点击「升级高压泵」。界面会显示写入进度、Flash 回读校验和泵板 APP 版本。需要让主控板回到 APP 时，选中主控板行，再使用「高级 → 启动 APP」。
+
+也可在 `host` 目录用 CLI 联调。将 `COM3` 换成主控板的实际端口，并使用泵板 Keil 工程生成的 BIN。
 
 ```powershell
-dotnet run --project cli -c Release -- probe-pump-via-host COM5
-dotnet run --project cli -c Release -- upgrade-pump-via-host COM5 'D:\bin\IC1000-PUMP\IC1000-PUMP.bin'
+dotnet run --project cli -c Release -- hold-f107-boot COM3
+dotnet run --project cli -c Release -- probe-pump-via-host COM3
+dotnet run --project cli -c Release -- upgrade-pump-via-host COM3 '..\firmware\app\F103_IC1000_Pump_App\MDK-ARM\F103_IC1000_Pump_App\IC1000-PUMP.bin'
 ```
 
-识别应返回底板 16、节点 103 和泵板 UID。升级命令让泵板进入 Bootloader，完成预检、写入、Flash 回读校验及启动，再读取同一 UID 的 APP 版本。主控板保持 APP 运行。使用 BIN 版本清单时还会核对目标版本。
+识别应返回底板 16、节点 103 和泵板 UID。升级命令让泵板进入 Bootloader，完成预检、写入、Flash 回读校验及启动，再读取同一 UID 的 APP 版本。主控板在此流程中保持 Bootloader 运行。使用 BIN 版本清单时还会核对目标版本。
 
 转发帧沿用 OTA v1 帧头和 CRC16。`0x18` 请求的负载为底板号 `u16`、节点号 `u16` 及原始 OTA 帧的 ASCII 大写十六进制。`0x98` 应答在节点号后增加一个状态字节，`0` 后跟原应答帧的十六进制，`1` 表示泵板无应答，`2` 表示请求无效，`3` 表示主控板 RS485 发送失败。两层帧使用同一序号，多字节字段为小端。当前只转发底板 16、节点 103。

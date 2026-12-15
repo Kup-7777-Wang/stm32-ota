@@ -152,9 +152,10 @@ public static class F103SerialProbe
             appAcknowledged: appAcknowledged, baudRate: baudRate);
 
     public static F103ImageCheckResult UpgradePumpViaHost(string portName, string path, Action<uint, uint> progress,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken, string? expectedUid = null, Action? appAcknowledged = null) =>
         WriteImage(portName, BoardType.Ic1000HighPressurePump, path, progress, cancellationToken,
-            waitForBootloader: true, runAfterWrite: true, expectedNode: BootInfoFrame.PumpRelayNode, throughHost: true);
+            waitForBootloader: true, runAfterWrite: true, expectedNode: BootInfoFrame.PumpRelayNode,
+            expectedUid: expectedUid, appAcknowledged: appAcknowledged, throughHost: true);
 
     private static F103ImageCheckResult WriteImage(string portName, BoardType expectedBoard, string path,
         Action<uint, uint> progress, CancellationToken cancellationToken, bool waitForBootloader, bool runAfterWrite,

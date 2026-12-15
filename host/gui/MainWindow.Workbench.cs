@@ -21,6 +21,7 @@ public partial class MainWindow
     private bool _workflowCompleted;
     private bool _workflowFailed;
     private bool _appStartAcknowledged;
+    private bool _pumpAppStartAcknowledged;
     private string _probeStatus = string.Empty;
     private string _handshakeStatus = string.Empty;
     private string _runStatus = "等待开始";
@@ -210,7 +211,8 @@ public partial class MainWindow
     {
         RefreshUpgradeTarget();
         PlanRow[] modules = _rows.Where(row => row.Module is not null).ToArray();
-        if (modules.Length == 1 && modules[0].ImagePath is string path)
+        PlanRow? target = SelectedUpgradeRow;
+        if (target?.ImagePath is string path)
         {
             FirmwareSummary.Text = DescribeImage(path);
             FirmwareSummary.ToolTip = path;
@@ -218,14 +220,14 @@ public partial class MainWindow
         }
 
         FirmwareSummary.ToolTip = null;
-        FirmwareSummary.Text = modules.Length == 0 ? "识别仪器后选择固件" : modules.Length == 1
-            ? $"待选择 {modules[0].Module?.FirmwareName}"
+        FirmwareSummary.Text = modules.Length == 0 ? "识别仪器后选择固件" : target?.Module is InstrumentModule module
+            ? $"待选择 {module.FirmwareName}"
             : $"已分配 {modules.Count(row => row.ImagePath is not null)} / {modules.Length} 个固件";
     }
 
     private void RefreshUpgradeTarget()
     {
-        PlanRow? active = _cancellation is not null
+        PlanRow? active = _cancellation is not null && _instrument is null
             ? _rows.FirstOrDefault(row => row.Status is "进行中" or "等待设备" or "写入中" or "校验中" or "待确认")
             : null;
         PlanRow? row = active
@@ -233,9 +235,10 @@ public partial class MainWindow
             ?? DirectRow
             ?? (_rows.Count == 1 ? _rows[0] : null);
         ProductTopologyChoice? choice = ProfilePicker.SelectedItem as ProductTopologyChoice;
-        F103DetectedDevice? device = _device;
+        F103DetectedDevice? device = row is null ? _device : DeviceFor(row);
 
-        TargetName.Text = _instrument?.Model ?? (device is not null ? device.Board.GetDisplayName() : choice?.Name) ?? "待识别";
+        TargetName.Text = IsPumpRoute(row) ? "IC1000-高压泵"
+            : _instrument?.Model ?? (device is not null ? device.Board.GetDisplayName() : choice?.Name) ?? "待识别";
         TargetChip.Text = row?.Chip ?? device?.BootInfo?.Chip.ToString() ?? choice?.Topology.Root.Chip ?? "—";
         TargetModule.Text = row?.Route ?? (device is not null ? $"{device.Board.GetDisplayName()} · {device.NodeId}" : "—");
         Version? current = row is null || row.Module?.Address == device?.NodeId ? device?.AppVersion : null;
@@ -262,18 +265,43 @@ public partial class MainWindow
     {
         RefreshUpgradeTarget();
         SideMode.Text = device is null ? ModeLabel.Text : $"{PortPicker.SelectedItem} · {ModeLabel.Text}";
-        RefreshConnectionStatus(device);
-        string mode = device is null ? "—" : _appStartAcknowledged ? "APP 启动待确认"
+        RefreshConnectionStatus(_device);
+        bool pumpRoute = IsPumpRoute(SelectedUpgradeRow);
+        bool appStartAcknowledged = pumpRoute ? _pumpAppStartAcknowledged : _appStartAcknowledged;
+        string mode = device is null ? "—" : appStartAcknowledged ? "APP 启动待确认"
             : device.InBootloader ? "Bootloader" : "APP";
         DeviceDetails.ItemsSource = new[]
         {
-            new DetailLine("芯片", device is null ? "—" : (device.BootInfo?.Chip ?? SelectedChip).ToString()),
+            new DetailLine("芯片", device is null ? "—" : (device.BootInfo?.Chip ?? (pumpRoute ? OtaChip.STM32F103 : SelectedChip)).ToString()),
             new DetailLine("APP 版本", device?.AppVersion?.ToString() ?? "—"),
             new DetailLine("设备状态", mode),
             new DetailLine("Flash 容量", device?.BootInfo is F103BootInfo info ? $"{info.FlashKiB} KiB" : "—"),
             new DetailLine("Bootloader", device?.BootInfo?.BootloaderVersion.ToString() ?? "—"),
             new DetailLine("设备 UID", device?.Uid ?? "—")
         };
+    }
+
+    private void RefreshActiveDevice()
+    {
+        if (F103ProbePanel.Visibility != Visibility.Visible)
+        {
+            RefreshDeviceDetails(null);
+            return;
+        }
+
+        bool pumpRoute = IsPumpRoute(SelectedUpgradeRow);
+        F103DetectedDevice? device = pumpRoute ? _pumpDevice : _device;
+        InstrumentTitle.Text = pumpRoute ? "IC1000-高压泵"
+            : _instrument?.Model ?? device?.Board.GetDisplayName() ?? "未识别仪器";
+        InstrumentDetails.Text = pumpRoute
+            ? device is null ? "经主控板 RS485 · 待识别"
+                : $"底板 {(ushort)device.Board} · 节点 {device.NodeId} · 经主控板 RS485"
+            : device is null ? "选择串口后自动识别。旧版 APP 运行时可按复位键。"
+                : $"底板 {(ushort)device.Board} · 模块 {device.NodeId}";
+        if (!pumpRoute && device is not null && _instrument is null)
+            InstrumentDetails.Text += "\n该设备暂无可用的升级模块清单。";
+        RefreshDeviceDetails(device);
+        RefreshFirmwareSummary();
     }
 
     private void RefreshConnectionStatus(F103DetectedDevice? device)

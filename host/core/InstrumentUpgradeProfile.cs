@@ -15,7 +15,10 @@ public sealed class InstrumentUpgradeProfile
     private static readonly InstrumentUpgradeProfile Ic1000Host = new(
         "IC1000-主控板",
         ProductProfiles.All.Single(profile => profile.Id == "ic1000-host"),
-        [new("ic1000-host", 107, BoardType.Ic1000Host, "IC1000-HOST.bin")]);
+        [
+            new("ic1000-host", 107, BoardType.Ic1000Host, "IC1000-HOST.bin"),
+            new("ic1000-pump", BootInfoFrame.PumpRelayNode, BoardType.Ic1000HighPressurePump, "IC1000-PUMP.bin")
+        ]);
 
     public string Model { get; }
     public InstrumentModule EntryModule { get; }

@@ -26,9 +26,11 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _handshakeCancellation;
     private SerialConnection? _handshakeConnection;
     private F103DetectedDevice? _device;
+    private F103DetectedDevice? _pumpDevice;
     private InstrumentUpgradeProfile? _instrument;
     private bool _bootloaderLocked;
     private bool _refreshingPorts;
+    private bool _replacingRow;
     private bool _closeWhenIdle;
 
     public MainWindow()
@@ -52,6 +54,8 @@ public partial class MainWindow : Window
         CancelAutomaticHandshake();
         _handshakeConnection = null;
         _bootloaderLocked = false;
+        _pumpDevice = null;
+        _pumpAppStartAcknowledged = false;
 
         ProductProfile profile = choice.Topology;
         bool usesSerial = profile.Root.Link == "串口";
@@ -70,8 +74,6 @@ public partial class MainWindow : Window
         RouteColumn.Width = new DataGridLength(IsF107Host ? 24 : 17, DataGridLengthUnitType.Star);
         FirmwareColumn.Width = new DataGridLength(IsF107Host ? 17 : 19, DataGridLengthUnitType.Star);
         PlanTitle.Text = canUpgradeSerial ? "仪器模块与固件" : "升级顺序";
-        UpgradeButton.Content = IsF107Host ? "升级主控板" : "一键升级";
-        DashboardProgressLabel.Text = IsF107Host ? "主控板升级进度" : "总体升级进度";
         if (canUpgradeSerial)
             ShowInstrument(null);
         else
@@ -126,9 +128,22 @@ public partial class MainWindow : Window
 
     private readonly record struct SerialConnection(string Port, int BaudRate);
 
+    private bool IsPumpRoute(PlanRow? row) => IsF107Host && row?.Module?.Board == BoardType.Ic1000HighPressurePump;
+
+    private PlanRow? SelectedUpgradeRow => PlanGrid.SelectedItem is PlanRow selected
+        ? selected.Module is not null ? selected : null
+        : DirectRow;
+
+    private F103DetectedDevice? DeviceFor(PlanRow? row) =>
+        row?.Module is null ? null : IsPumpRoute(row) ? _pumpDevice : _device;
+
     private void OnTargetChanged(object sender, SelectionChangedEventArgs e)
     {
-        RefreshUpgradeTarget();
+        if (_replacingRow)
+            return;
+
+        RefreshActiveDevice();
+        UpdateSerialActions();
         if (PlanGrid.SelectedItem is PlanRow { Module: not null })
             UpdateAutomaticHandshake();
     }
@@ -144,10 +159,20 @@ public partial class MainWindow : Window
         SerialConnection? selected = SelectedConnection;
         if (selected == _handshakeConnection)
         {
-            if (AutoDetectCheck.IsChecked == true && selected is SerialConnection connection &&
-                !_bootloaderLocked && _handshakeCancellation is null &&
-                _device is F103DetectedDevice device && DirectRowIndex >= 0 && PlanGrid.SelectedIndex == DirectRowIndex)
+            if (AutoDetectCheck.IsChecked != true || selected is not SerialConnection connection ||
+                _handshakeCancellation is not null)
+                return;
+
+            if (IsPumpRoute(SelectedUpgradeRow))
+            {
+                if (_pumpDevice is null)
+                    _ = IdentifyPumpThroughHost();
+            }
+            else if (!_bootloaderLocked && _device is F103DetectedDevice device &&
+                DirectRowIndex >= 0 && PlanGrid.SelectedIndex == DirectRowIndex)
+            {
                 _ = CaptureSelectedTarget(connection, device);
+            }
             return;
         }
 
@@ -239,20 +264,29 @@ public partial class MainWindow : Window
 
     private void UpdateSerialActions()
     {
+        PlanRow? row = SelectedUpgradeRow;
+        bool pumpRoute = IsPumpRoute(row);
         bool available = F103ProbePanel.Visibility == Visibility.Visible &&
             _cancellation is null && SelectedConnection is not null;
-        WaitButton.IsEnabled = PingButton.IsEnabled = ProbeButton.IsEnabled = InfoButton.IsEnabled = available;
+        WaitButton.IsEnabled = PingButton.IsEnabled = InfoButton.IsEnabled = available && !pumpRoute;
+        WaitButton.Visibility = PingButton.Visibility = InfoButton.Visibility = ImageCheckButton.Visibility =
+            WriteButton.Visibility = StartAppButton.Visibility = pumpRoute ? Visibility.Collapsed : Visibility.Visible;
+        ProbeButton.IsEnabled = available;
+        ProbeButton.Content = pumpRoute ? "识别泵板" : "识别仪器";
         AdvancedButton.IsEnabled = available;
         FirmwareFolderButton.IsEnabled = available && _instrument is not null;
-        SelectImageButton.IsEnabled = available && _instrument is not null &&
-            (DirectModule is not null || PlanGrid.SelectedItem is PlanRow { Module: not null });
-        StartAppButton.IsEnabled = available && DirectRow is not null;
+        SelectImageButton.IsEnabled = available && row is not null;
+        StartAppButton.IsEnabled = available && !pumpRoute && row is not null;
         ImageCheckButton.IsEnabled = WriteButton.IsEnabled = UpgradeButton.IsEnabled =
-            StartAppButton.IsEnabled && DirectRow?.ImagePath is not null;
+            StartAppButton.IsEnabled && row?.ImagePath is not null;
+        if (pumpRoute)
+            UpgradeButton.IsEnabled = available && _pumpDevice is not null && row?.ImagePath is not null;
+        UpgradeButton.Content = pumpRoute ? "升级高压泵" : IsF107Host ? "升级主控板" : "一键升级";
+        DashboardProgressLabel.Text = pumpRoute ? "高压泵升级进度" : IsF107Host ? "主控板升级进度" : "总体升级进度";
         RunButton.IsEnabled = _cancellation is null && (!IsF107Host || _device is null);
     }
 
-    private InstrumentModule? DirectModule => _instrument?.Steps.Count == 1 ? _instrument.EntryModule : null;
+    private InstrumentModule? DirectModule => _instrument?.EntryModule;
 
     private int DirectRowIndex => DirectModule is InstrumentModule module ? _rowIndexes.GetValueOrDefault(module.NodeId, -1) : -1;
 
@@ -274,18 +308,13 @@ public partial class MainWindow : Window
         InstrumentUpgradeProfile? instrument = device is null ? null : InstrumentUpgradeProfile.FindByEntryBoard(device.Board);
         string? model = instrument?.Model;
         _instrument = instrument is not null && instrument.EntryModule.Address == device?.NodeId ? instrument : null;
-        if (IsF107Host)
-            DashboardProgressLabel.Text = "主控板升级进度";
         ModeLabel.Text = model ?? "串口识别";
-        InstrumentTitle.Text = model ?? device?.Board.GetDisplayName() ?? "未识别仪器";
-        InstrumentDetails.Text = device is null
-            ? "选择串口后自动识别。旧版 APP 运行时可按复位键。"
-            : $"底板 {(ushort)device.Board} · 模块 {device.NodeId}";
-        InstrumentDetails.Text += device is not null && _instrument is null ? "\n该设备暂无可用的升级模块清单。" : "";
         FirmwareFolderButton.Visibility = _instrument is null ? Visibility.Collapsed : Visibility.Visible;
 
         if (!sameDevice)
         {
+            _pumpDevice = null;
+            _pumpAppStartAcknowledged = false;
             if (IsF107Host && ProfilePicker.SelectedItem is ProductTopologyChoice choice)
             {
                 PopulatePlan(choice.Topology, _instrument, device, showDeviceSupport: true);
@@ -322,7 +351,7 @@ public partial class MainWindow : Window
         }
         NodeCount.Text = $"{_rows.Count} 个模块";
         RefreshFirmwareSummary();
-        RefreshDeviceDetails(device);
+        RefreshActiveDevice();
         UpdateSerialActions();
     }
 
@@ -331,7 +360,7 @@ public partial class MainWindow : Window
         for (int index = 0; index < _rows.Count; index++)
         {
             if (_rows[index].Module?.Address == address)
-                _rows[index] = _rows[index] with { VersionLabel = info.BootloaderVersion.ToString() };
+                ReplaceRow(index, _rows[index] with { VersionLabel = info.BootloaderVersion.ToString() });
         }
     }
 
@@ -355,10 +384,25 @@ public partial class MainWindow : Window
         if (_cancellation is not null || SelectedConnection is not SerialConnection connection)
             return;
         AdvancedPopup.IsOpen = false;
+        if (IsPumpRoute(SelectedUpgradeRow))
+        {
+            _ = IdentifyPumpThroughHost();
+            return;
+        }
         CancelAutomaticHandshake();
         _handshakeConnection = connection;
         _ = CaptureSelectedTarget(connection);
     }
+
+    private Task IdentifyPumpThroughHost() =>
+        RunSerialAction("正在锁定主控板 Bootloader 并识别高压泵…", (connection, token, _, _) =>
+        {
+            F103DetectedDevice pump = F103SerialProbe.DiscoverPumpViaHost(connection.Port, token);
+            string mode = pump.InBootloader ? $"Bootloader {pump.BootInfo?.BootloaderVersion}" : $"APP {pump.AppVersion}";
+            return new SerialOutcome(
+                $"已识别高压泵 · 底板 {(ushort)pump.Board} · 节点 {pump.NodeId} · {mode}\nUID {pump.Uid}",
+                DetectedPump: pump);
+        }, canCancel: true, viaHost: true);
 
     private async void OnReadF103Info(object sender, RoutedEventArgs e)
     {
@@ -383,7 +427,7 @@ public partial class MainWindow : Window
     {
         if (PlanGrid.SelectedItem is PlanRow { Module: not null } selected)
             ChooseRowImage(selected);
-        else if (DirectRow is PlanRow row)
+        else if (PlanGrid.SelectedItem is null && DirectRow is PlanRow row)
             ChooseRowImage(row);
     }
 
@@ -406,10 +450,10 @@ public partial class MainWindow : Window
         if (!_rowIndexes.TryGetValue(module.NodeId, out int index) || _rows[index].Module != module)
             return;
 
-        _rows[index] = _rows[index] with
+        ReplaceRow(index, _rows[index] with
         {
             ImagePath = dialog.FileName, Status = "待执行", Message = string.Empty, Percent = 0, TargetVersion = null
-        };
+        });
         PlanGrid.SelectedIndex = index;
         ProbeStatusText = $"已选择 {Path.GetFileName(dialog.FileName)}";
         AddLog(ProbeStatusText);
@@ -434,22 +478,27 @@ public partial class MainWindow : Window
         foreach (InstrumentUpgradeStep step in instrument.Steps)
         {
             int index = _rowIndexes[step.Module.NodeId];
-            _rows[index] = _rows[index] with
+            ReplaceRow(index, _rows[index] with
             {
                 ImagePath = files.GetValueOrDefault(step.Module.NodeId),
                 Status = "待执行",
                 Message = string.Empty,
                 Percent = 0,
                 TargetVersion = null
-            };
+            });
         }
         ProbeStatusText = $"已匹配 {files.Count}/{instrument.Steps.Count} 个固件";
         AddLog($"{ProbeStatusText} · {dialog.FolderName}");
         ResetUpgradeSummary();
+        if (PlanGrid.SelectedItem is null)
+        {
+            if (DirectModule is InstrumentModule module && files.ContainsKey(module.NodeId))
+                PlanGrid.SelectedIndex = DirectRowIndex;
+            else if (files.Count == 1)
+                PlanGrid.SelectedIndex = _rowIndexes[files.Keys.Single()];
+        }
         RefreshFirmwareSummary();
-        SetWorkflowStep(files.Count == instrument.Steps.Count ? 2 : 1);
-        if (DirectModule is InstrumentModule module && files.ContainsKey(module.NodeId))
-            PlanGrid.SelectedIndex = DirectRowIndex;
+        SetWorkflowStep(SelectedUpgradeRow?.ImagePath is not null ? 2 : 1);
         UpdateSerialActions();
     }
 
@@ -493,20 +542,26 @@ public partial class MainWindow : Window
 
     private Task RunUpgrade(bool runAfterWrite)
     {
-        if (DirectModule is not InstrumentModule module || _device is not F103DetectedDevice device ||
-            DirectRow?.ImagePath is not string path)
+        PlanRow? row = SelectedUpgradeRow;
+        bool viaHost = IsPumpRoute(row);
+        if (row is not { Module: InstrumentModule module, ImagePath: string path } ||
+            DeviceFor(row) is not F103DetectedDevice device || (viaHost && !runAfterWrite))
             return Task.CompletedTask;
 
         string name = Path.GetFileName(path);
-        return RunSerialAction($"等待设备 · {name} · 旧版 APP 如未响应可按复位键", (connection, token, progress, acknowledged) =>
+        string opening = viaHost ? $"经主控板升级高压泵 · {name} · 节点 {module.Address}"
+            : $"等待设备 · {name} · 旧版 APP 如未响应可按复位键";
+        return RunSerialAction(opening, (connection, token, progress, acknowledged) =>
         {
-            F103ImageCheckResult result = F103SerialProbe.UpgradeImage(connection.Port, module.Board, path, runAfterWrite,
-                progress, token, module.Address, device.Uid, acknowledged, connection.BaudRate);
+            F103ImageCheckResult result = viaHost
+                ? F103SerialProbe.UpgradePumpViaHost(connection.Port, path, progress, token, device.Uid, acknowledged)
+                : F103SerialProbe.UpgradeImage(connection.Port, module.Board, path, runAfterWrite,
+                    progress, token, module.Address, device.Uid, acknowledged, connection.BaudRate);
             string next = result.AppLaunch?.Summary ?? "可点击「启动 APP」。";
             return new SerialOutcome($"Flash 回读校验通过 · {next}\n{result.Device}\n" +
                 $"镜像 {result.Image.Size:N0} 字节 · CRC32 {result.Image.Crc32:X8}",
                 result.AppLaunch, result.Device.BootInfo);
-        }, canCancel: true, isUpgrade: true, suppressHandshakeAfter: true);
+        }, canCancel: true, isUpgrade: true, suppressHandshakeAfter: true, viaHost: viaHost);
     }
 
     private Task RunSerialAction(string openingStatus,
@@ -517,14 +572,16 @@ public partial class MainWindow : Window
 
     private async Task RunSerialAction(string openingStatus,
         Func<SerialConnection, CancellationToken, Action<uint, uint>, Action, SerialOutcome> action, bool canCancel = false,
-        bool isUpgrade = false, bool suppressHandshakeAfter = false, bool validatesImage = false)
+        bool isUpgrade = false, bool suppressHandshakeAfter = false, bool validatesImage = false, bool viaHost = false)
     {
         if (_cancellation is not null || F103ProbePanel.Visibility != Visibility.Visible ||
             SelectedConnection is not SerialConnection connection)
             return;
 
-        int rowIndex = DirectRowIndex;
-        if (isUpgrade && rowIndex < 0)
+        PlanRow? row = viaHost ? SelectedUpgradeRow : DirectRow;
+        int rowIndex = row?.Module is InstrumentModule module ? _rowIndexes.GetValueOrDefault(module.NodeId, -1) : -1;
+        F103DetectedDevice? gateway = viaHost ? _device : null;
+        if ((isUpgrade && rowIndex < 0) || (viaHost && (!IsPumpRoute(row) || gateway is null)))
             return;
 
         using var cancellation = new CancellationTokenSource();
@@ -577,10 +634,8 @@ public partial class MainWindow : Window
 
             ProbeStatusText = message;
             AddLog(message);
-            _appStartAcknowledged = true;
-            if (_device is F103DetectedDevice device)
-                _device = device with { AppVersion = null };
-            RefreshDeviceDetails(_device);
+            if (DeviceFor(row) is F103DetectedDevice device)
+                SetOperationDevice(device with { AppVersion = null }, viaHost, appStartAcknowledged: true);
             if (isUpgrade)
             {
                 SetWorkflowStep(4);
@@ -594,19 +649,54 @@ public partial class MainWindow : Window
         {
             await _serialAccess.WaitAsync(cancellation.Token);
             SerialOutcome outcome;
+            F103DeviceIdentity? gatewayBoot = null;
             try
             {
-                outcome = await Task.Run(() => action(connection, cancellation.Token,
-                    (written, total) => progress.Report((written, total)),
-                    () => launchStatus.Report("RUN_APP 已应答 · 正在读取同一设备的 APP 版本")));
+                outcome = await Task.Run(() =>
+                {
+                    if (gateway is not null)
+                    {
+                        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+                        wait.CancelAfter(TimeSpan.FromSeconds(30));
+                        try
+                        {
+                            gatewayBoot = F103SerialProbe.CaptureBootloader(connection.Port, gateway.Board,
+                                gateway.NodeId, wait.Token, gateway.Uid);
+                        }
+                        catch (OperationCanceledException error) when (!cancellation.IsCancellationRequested)
+                        {
+                            throw new IOException("30 秒内未锁定主控板 Bootloader。请检查串口或复位主控板。", error);
+                        }
+                    }
+
+                    return action(connection, cancellation.Token, (written, total) => progress.Report((written, total)),
+                        () => launchStatus.Report("RUN_APP 已应答 · 正在读取同一设备的 APP 版本"));
+                });
             }
             finally
             {
                 _serialAccess.Release();
+                if (gateway is not null && gatewayBoot is not null)
+                {
+                    _bootloaderLocked = true;
+                    UpdateReportedBootVersion(gateway.NodeId, gatewayBoot.BootInfo);
+                    SetOperationDevice(gateway with { BootInfo = gatewayBoot.BootInfo, InBootloader = true, AppVersion = null },
+                        viaHost: false, appStartAcknowledged: false);
+                }
             }
             ProbeStatusText = outcome.Message.Split('\n', 2)[0];
-            string status = ApplyAppOutcome(outcome);
+            string status = ApplyAppOutcome(outcome, viaHost);
             AddLog(outcome.Message, status == "待确认" ? "WARN" : status == "失败" ? "ERROR" : "OK");
+            if (outcome.DetectedPump is not null && rowIndex >= 0)
+            {
+                PlanRow pumpRow = _rows[rowIndex];
+                ReplaceRow(rowIndex, pumpRow with
+                {
+                    Status = pumpRow.Status is "待识别" or "离线" ? "已识别" : pumpRow.Status,
+                    Message = ProbeStatusText,
+                    VersionLabel = outcome.DetectedPump.BootInfo?.BootloaderVersion.ToString() ?? pumpRow.VersionLabel
+                });
+            }
             if (validatesImage)
                 SetWorkflowStep(3);
             if (isUpgrade || (outcome.Launch is not null && rowIndex >= 0 &&
@@ -615,7 +705,7 @@ public partial class MainWindow : Window
                 RunProgress.Value = RunProgress.Maximum;
                 string moduleStatus = outcome.Launch is null ? "已写入" : status;
                 if (outcome.Launch?.ExpectedVersion is Version expectedVersion)
-                    _rows[rowIndex] = _rows[rowIndex] with { TargetVersion = expectedVersion };
+                    ReplaceRow(rowIndex, _rows[rowIndex] with { TargetVersion = expectedVersion });
                 SetUpgradeStatus(rowIndex, moduleStatus, ProbeStatusText, 100);
                 SetDashboardStatus(status == "已运行" ? "升级成功" : status == "失败" ? "升级失败" : moduleStatus);
                 SetWorkflowStep(4, completed: status == "已运行", failed: status == "失败");
@@ -641,6 +731,13 @@ public partial class MainWindow : Window
                 SetUpgradeStatus(rowIndex, "失败", error.Message);
                 SetDashboardStatus("升级失败");
             }
+            else if (viaHost && rowIndex >= 0)
+            {
+                _pumpDevice = null;
+                _pumpAppStartAcknowledged = false;
+                ReplaceRow(rowIndex, _rows[rowIndex] with { Status = "离线", Message = error.Message, VersionLabel = "—" });
+                RefreshActiveDevice();
+            }
             if (isUpgrade || validatesImage)
                 SetWorkflowStep(_workflowStep, failed: true);
         }
@@ -651,7 +748,7 @@ public partial class MainWindow : Window
                 StopDashboardClock();
                 ElapsedLabel.Text = $"本次耗时 {clock.Elapsed.TotalSeconds:F1} s";
             }
-            if (suppressHandshakeAfter)
+            if (suppressHandshakeAfter && !viaHost)
             {
                 // Do not recapture an APP that was just asked to start.
                 PlanGrid.SelectedIndex = -1;
@@ -659,7 +756,7 @@ public partial class MainWindow : Window
             }
             FinishOperation();
             if (suppressHandshakeAfter && !_closeWhenIdle)
-                HandshakeStatusText = "自动握手已暂停。开始下一次升级时，请重新选择模块或镜像。";
+                HandshakeStatusText = viaHost ? "主控板保持在 Bootloader。" : "自动握手已暂停。开始下一次升级时，请重新选择模块或镜像。";
             else if (wasHandshaking && !_closeWhenIdle)
             {
                 if (_device is null)
@@ -669,9 +766,33 @@ public partial class MainWindow : Window
         }
     }
 
-    private string ApplyAppOutcome(SerialOutcome outcome)
+    private void SetOperationDevice(F103DetectedDevice device, bool viaHost, bool appStartAcknowledged)
     {
-        if (_device is F103DetectedDevice device)
+        if (viaHost)
+        {
+            _pumpDevice = device;
+            _pumpAppStartAcknowledged = appStartAcknowledged;
+        }
+        else
+        {
+            _device = device;
+            _appStartAcknowledged = appStartAcknowledged;
+        }
+        RefreshActiveDevice();
+    }
+
+    private string ApplyAppOutcome(SerialOutcome outcome, bool viaHost)
+    {
+        if (outcome.DetectedPump is F103DetectedDevice detected)
+            SetOperationDevice(detected, viaHost: true, appStartAcknowledged: false);
+        else if (viaHost && outcome.Launch?.Status == F103AppStatus.IdentityMismatch)
+        {
+            _pumpDevice = null;
+            _pumpAppStartAcknowledged = false;
+            RefreshActiveDevice();
+        }
+        else if ((viaHost ? _pumpDevice : _device) is F103DetectedDevice device &&
+            (outcome.BootInfo is not null || outcome.Launch is not null))
         {
             if (outcome.BootInfo is F103BootInfo boot)
             {
@@ -680,14 +801,9 @@ public partial class MainWindow : Window
             }
             if (outcome.Launch is F103AppLaunchResult launch)
             {
-                _appStartAcknowledged = launch.AppVersion is null;
                 device = device with { InBootloader = false, AppVersion = launch.AppVersion };
             }
-            else if (outcome.BootInfo is not null)
-                _appStartAcknowledged = false;
-
-            _device = device;
-            RefreshDeviceDetails(device);
+            SetOperationDevice(device, viaHost, appStartAcknowledged: outcome.Launch?.Status == F103AppStatus.Unconfirmed);
         }
 
         return outcome.Launch?.Status switch
@@ -705,8 +821,24 @@ public partial class MainWindow : Window
     private void SetUpgradeStatus(int rowIndex, string status, string message, int? percent = null)
     {
         PlanRow row = _rows[rowIndex];
-        _rows[rowIndex] = row with { Status = status, Message = message, Percent = percent ?? row.Percent };
+        ReplaceRow(rowIndex, row with { Status = status, Message = message, Percent = percent ?? row.Percent });
         RunStatusText = message;
+    }
+
+    private void ReplaceRow(int index, PlanRow row)
+    {
+        bool selected = PlanGrid.SelectedIndex == index;
+        _replacingRow = true;
+        try
+        {
+            _rows[index] = row;
+            if (selected)
+                PlanGrid.SelectedIndex = index;
+        }
+        finally
+        {
+            _replacingRow = false;
+        }
     }
 
     private void BeginOperation(CancellationTokenSource cancellation, bool canCancel)
@@ -776,11 +908,13 @@ public partial class MainWindow : Window
         foreach (UpgradeStep step in UpgradePlan.Build(profile))
         {
             bool entry = step.Node.Id == profile.Root.Id;
-            InstrumentModule? module = entry ? instrument?.EntryModule : null;
-            bool downstream = showDeviceSupport && !entry;
-            string status = downstream ? "待接入" : showDeviceSupport && module is null ? "待识别" : "待执行";
-            string message = downstream ? "等待 USART3 转发升级接入" : string.Empty;
-            string version = module is not null ? device?.BootInfo?.BootloaderVersion.ToString() ?? "—" : "—";
+            InstrumentModule? module = instrument?.Steps.FirstOrDefault(item => item.Module.NodeId == step.Node.Id)?.Module;
+            bool pumpRoute = showDeviceSupport && step.Node.Id == "ic1000-pump";
+            bool unsupported = showDeviceSupport && !entry && !pumpRoute;
+            string status = unsupported ? "待接入" : pumpRoute || (showDeviceSupport && module is null) ? "待识别" : "待执行";
+            string message = pumpRoute ? module is not null ? "选中此行以通过主控板识别高压泵" : "请先识别主控板"
+                : unsupported ? "等待 USART3 转发升级接入" : string.Empty;
+            string version = entry && module is not null ? device?.BootInfo?.BootloaderVersion.ToString() ?? "—" : "—";
             _rowIndexes.Add(step.Node.Id, _rows.Count);
             _rows.Add(new PlanRow(_rows.Count + 1, step.Route, step.Node.Chip, step.Node.Link,
                 status, message, module, VersionLabel: version));
@@ -916,7 +1050,8 @@ public partial class MainWindow : Window
         _cancellation.Cancel();
     }
 
-    private sealed record SerialOutcome(string Message, F103AppLaunchResult? Launch = null, F103BootInfo? BootInfo = null);
+    private sealed record SerialOutcome(string Message, F103AppLaunchResult? Launch = null, F103BootInfo? BootInfo = null,
+        F103DetectedDevice? DetectedPump = null);
 
     private sealed record ProductTopologyChoice(string Name, ProductProfile Topology)
     {
