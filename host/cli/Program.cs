@@ -50,6 +50,31 @@ if (args is ["probe-f103" or "info-f103" or "identify-f103" or "identify-f107" o
     }
 }
 
+if (args is ["probe-pump-via-host", _] or ["upgrade-pump-via-host", _, _])
+    return RunPumpViaHost(args[1], args.Length == 3 ? args[2] : null);
+
+if (args is ["hold-f107-boot", string bootPort])
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    try
+    {
+        Console.WriteLine(F103SerialProbe.CaptureBootloader(
+            bootPort, BoardType.Ic1000Host, expectedNode: 107, cancellationToken: timeout.Token));
+        return 0;
+    }
+    catch (OperationCanceledException)
+    {
+        Console.Error.WriteLine("30 秒内未锁定主控板 Bootloader。可复位主控板后重试。");
+        return 1;
+    }
+    catch (Exception error) when (error is IOException or InvalidDataException
+        or ArgumentException or PlatformNotSupportedException)
+    {
+        Console.Error.WriteLine(error.Message);
+        return 1;
+    }
+}
+
 if (args is ["check-f107" or "write-f107", string hostPort, string hostImage])
 {
     try
@@ -156,6 +181,56 @@ void Cancel(object? sender, ConsoleCancelEventArgs eventArgs)
 static string FormatF107Launch(F103ImageInfo image) =>
     $"RUN_APP 已应答 · 镜像 {image.Size:N0} 字节 · CRC32 {image.Crc32:X8}";
 
+static int RunPumpViaHost(string port, string? image)
+{
+    using var cancellation = new CancellationTokenSource();
+    void CancelRelay(object? sender, ConsoleCancelEventArgs e)
+    {
+        e.Cancel = true;
+        cancellation.Cancel();
+    }
+
+    Console.CancelKeyPress += CancelRelay;
+    try
+    {
+        if (image is null)
+        {
+            F103DetectedDevice device = F103SerialProbe.DiscoverPumpViaHost(port, cancellation.Token);
+            string mode = device.InBootloader ? $"Bootloader {device.BootInfo?.BootloaderVersion}" : $"APP {device.AppVersion}";
+            Console.WriteLine($"IC1000-高压泵 · 底板 {(ushort)device.Board} · 节点 {device.NodeId} · {mode} · UID {device.Uid}");
+            return 0;
+        }
+        Console.WriteLine($"经主控板升级泵板 · {port} · 底板 16 · 节点 103");
+        F103ImageCheckResult result = F103SerialProbe.UpgradePumpViaHost(port, image, (done, total) =>
+        {
+            if (done % 2048 == 0 || done == total)
+                Console.WriteLine($"已写入 {done:N0} / {total:N0} 字节");
+        }, cancellation.Token);
+        Console.WriteLine($"Flash 回读校验通过 · 镜像 {result.Image.Size:N0} 字节 · CRC32 {result.Image.Crc32:X8}");
+        if (result.AppLaunch is F103AppLaunchResult launch)
+        {
+            Console.WriteLine(launch.Summary);
+            return launch.Status is F103AppStatus.Running or F103AppStatus.VersionMatched ? 0 : 1;
+        }
+        return 1;
+    }
+    catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+    {
+        Console.Error.WriteLine("已取消泵板升级。");
+        return 130;
+    }
+    catch (Exception error) when (error is IOException or InvalidDataException or
+        UnauthorizedAccessException or ArgumentException or PlatformNotSupportedException)
+    {
+        Console.Error.WriteLine(error.Message);
+        return 1;
+    }
+    finally
+    {
+        Console.CancelKeyPress -= CancelRelay;
+    }
+}
+
 static int WriteImage(string port, BoardType board, string imagePath, ushort? expectedNode = null)
 {
     using var cancellation = new CancellationTokenSource();
@@ -203,6 +278,9 @@ static void PrintUsage() =>
           check-f107 <COM> <image.bin>
           write-f107 <COM> <image.bin>
           run-f107 <COM>
+          hold-f107-boot <COM>
+          probe-pump-via-host <COM>
+          upgrade-pump-via-host <COM> <image.bin>
           profiles
           plan <profile>
           simulate <profile> [--fail <node>]

@@ -79,6 +79,10 @@ public static class BootInfoFrame
     private const byte RunAppRequest = 0x15;
     private const byte AppIdentifyRequest = 0x16;
     private const byte EnterBootloaderRequest = 0x17;
+    private const byte PumpRelayRequest = 0x18;
+    internal const int PumpRelayReplyLimit = 88;
+    internal const int PumpRelayHeaderSize = 7;
+    internal const ushort PumpRelayNode = 103;
     private const byte ReplyFlag = 0x80;
     private const int HeaderSize = 7;
     private const int FrameOverhead = HeaderSize + 2;
@@ -105,6 +109,48 @@ public static class BootInfoFrame
     public static byte[] CreateBoardIdentityRequest(byte sequence) => CreateRequest(IdentifyBoardRequest, sequence);
     public static byte[] CreateRunAppRequest(byte sequence) => CreateRequest(RunAppRequest, sequence);
     public static byte[] CreateAppIdentityRequest(byte sequence) => CreateRequest(AppIdentifyRequest, sequence);
+
+    internal static byte[] CreatePumpRelayRequest(byte[] request)
+    {
+        var payload = new byte[4 + 2 * request.Length];
+        BinaryPrimitives.WriteUInt16LittleEndian(payload, (ushort)BoardType.Ic1000HighPressurePump);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(2), PumpRelayNode);
+        System.Text.Encoding.ASCII.GetBytes(Convert.ToHexString(request), payload.AsSpan(4));
+        return CreateRequest(PumpRelayRequest, request[4], payload);
+    }
+
+    internal static int ReadPumpRelayReplySize(ReadOnlySpan<byte> header)
+    {
+        int size = FrameOverhead + BinaryPrimitives.ReadUInt16LittleEndian(header[5..]);
+        if (header[0] != 0xA5 || header[1] != 0x5A || header[2] != 1 || header[3] != 0x98 ||
+            size is < FrameOverhead + 5 or > PumpRelayReplyLimit)
+        {
+            throw new InvalidDataException("主控板转发应答的帧头或长度无效。请确认主控板运行支持转发的 Bootloader 或 APP。");
+        }
+        return size;
+    }
+
+    internal static byte[] ParsePumpRelayReply(ReadOnlySpan<byte> frame, byte sequence, int expectedReplySize)
+    {
+        ReadOnlySpan<byte> payload = ValidateReply(frame, sequence, PumpRelayRequest, frame.Length - FrameOverhead);
+        if (BinaryPrimitives.ReadUInt16LittleEndian(payload) != (ushort)BoardType.Ic1000HighPressurePump ||
+            BinaryPrimitives.ReadUInt16LittleEndian(payload[2..]) != PumpRelayNode)
+            throw new InvalidDataException("主控板转发应答的目标不是底板 16 节点 103。");
+        if (payload[4] == 1 && payload.Length == 5)
+            return [];
+        if (payload[4] != 0)
+            throw new InvalidDataException($"主控板转发失败 · 状态 {payload[4]}。");
+        if (payload.Length != 5 + 2 * expectedReplySize)
+            throw new InvalidDataException("泵板转发应答的长度与预期不一致。");
+        try
+        {
+            return Convert.FromHexString(System.Text.Encoding.ASCII.GetString(payload[5..]));
+        }
+        catch (FormatException error)
+        {
+            throw new InvalidDataException("转发应答的编码无效。", error);
+        }
+    }
 
     public static F103AppIdentity ParseAppIdentityReply(ReadOnlySpan<byte> frame, byte sequence,
         OtaChip chip = OtaChip.STM32F103)

@@ -50,3 +50,18 @@ dotnet run --project cli -c Release -- write-f103 COM3 16 .\F103_App.bin
 ~~~
 
 CLI 先握手和预检，再分块写入并等待整镜像回读校验。通过后设备留在 Bootloader。失联后可复位设备并重新执行写入。
+
+## 通过 IC1000 主控板升级高压泵
+
+1. 首次部署用 ST-Link 更新泵板 Bootloader 至 0.9.1，再走已验证的直连方式升级泵板 APP 至 1.0.3。主控板也通过直连更新 APP 至 1.0.1 并启动 APP。
+2. 上位机连接主控板 USART1（115200 8N1）。主控板 USART3 通过 RS485 连接泵板 USART1（9600 8N1）。首轮联调只连接泵板，确认后再接回淋洗液板。
+3. 在 `host` 目录运行以下命令。`COM5` 换成主控板的实际 COM 口，镜像选择泵板的 `IC1000-PUMP.bin`。
+
+```powershell
+dotnet run --project cli -c Release -- probe-pump-via-host COM5
+dotnet run --project cli -c Release -- upgrade-pump-via-host COM5 'D:\bin\IC1000-PUMP\IC1000-PUMP.bin'
+```
+
+识别应返回底板 16、节点 103 和泵板 UID。升级命令让泵板进入 Bootloader，完成预检、写入、Flash 回读校验及启动，再读取同一 UID 的 APP 版本。主控板保持 APP 运行。使用 BIN 版本清单时还会核对目标版本。
+
+转发帧沿用 OTA v1 帧头和 CRC16。`0x18` 请求的负载为底板号 `u16`、节点号 `u16` 及原始 OTA 帧的 ASCII 大写十六进制。`0x98` 应答在节点号后增加一个状态字节，`0` 后跟原应答帧的十六进制，`1` 表示泵板无应答，`2` 表示请求无效，`3` 表示主控板 RS485 发送失败。两层帧使用同一序号，多字节字段为小端。当前只转发底板 16、节点 103。

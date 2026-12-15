@@ -49,23 +49,44 @@ public static class F103SerialProbe
 
     public static F103DetectedDevice DiscoverDevice(string portName, CancellationToken cancellationToken,
         int baudRate = DefaultBaudRate, OtaChip chip = OtaChip.STM32F103) =>
-        Exchange(portName, baudRate, port =>
-        {
-            while (true)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                F103DeviceIdentity? boot = ProbeBootIdentity(port, chip);
-                if (boot?.Board is BoardType board)
-                    return new F103DetectedDevice(board, boot.NodeId, boot.Uid, InBootloader: true, BootInfo: boot.BootInfo);
+        Exchange(portName, baudRate, port => DiscoverDevice(port, chip, cancellationToken));
 
-                cancellationToken.ThrowIfCancellationRequested();
-                F103AppIdentity? app = ProbeAppIdentity(port, chip);
-                if (app is not null)
-                    return new F103DetectedDevice(app.Board, app.NodeId, app.Uid, InBootloader: false,
-                        AppVersion: app.AppVersion);
-                cancellationToken.WaitHandle.WaitOne(100);
-            }
-        });
+    public static F103DetectedDevice DiscoverPumpViaHost(string portName, CancellationToken cancellationToken)
+    {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        wait.CancelAfter(BootloaderWaitMs);
+        try
+        {
+            return Exchange(portName, DefaultBaudRate, port =>
+            {
+                F103DetectedDevice device = DiscoverDevice(port, OtaChip.STM32F103, wait.Token);
+                ValidateUpgradeTarget(BoardType.Ic1000HighPressurePump, BootInfoFrame.PumpRelayNode, device.Board, device.NodeId);
+                return device;
+            }, throughHost: true);
+        }
+        catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new IOException("30 秒内未收到泵板应答。请确认主控板和泵板均已运行支持转发寻址的固件。", error);
+        }
+    }
+
+    private static F103DetectedDevice DiscoverDevice(SerialPort port, OtaChip chip, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            F103DeviceIdentity? boot = ProbeBootIdentity(port, chip);
+            if (boot?.Board is BoardType board)
+                return new F103DetectedDevice(board, boot.NodeId, boot.Uid, InBootloader: true, BootInfo: boot.BootInfo);
+
+            cancellationToken.ThrowIfCancellationRequested();
+            F103AppIdentity? app = ProbeAppIdentity(port, chip);
+            if (app is not null)
+                return new F103DetectedDevice(app.Board, app.NodeId, app.Uid, InBootloader: false,
+                    AppVersion: app.AppVersion);
+            cancellationToken.WaitHandle.WaitOne(100);
+        }
+    }
 
     public static F103DeviceIdentity CaptureBootloader(string portName, BoardType expectedBoard, ushort expectedNode,
         CancellationToken cancellationToken, string? expectedUid = null, int baudRate = DefaultBaudRate)
@@ -130,10 +151,15 @@ public static class F103SerialProbe
             waitForBootloader: true, runAfterWrite: runAfterWrite, expectedNode: expectedNode, expectedUid: expectedUid,
             appAcknowledged: appAcknowledged, baudRate: baudRate);
 
+    public static F103ImageCheckResult UpgradePumpViaHost(string portName, string path, Action<uint, uint> progress,
+        CancellationToken cancellationToken) =>
+        WriteImage(portName, BoardType.Ic1000HighPressurePump, path, progress, cancellationToken,
+            waitForBootloader: true, runAfterWrite: true, expectedNode: BootInfoFrame.PumpRelayNode, throughHost: true);
+
     private static F103ImageCheckResult WriteImage(string portName, BoardType expectedBoard, string path,
         Action<uint, uint> progress, CancellationToken cancellationToken, bool waitForBootloader, bool runAfterWrite,
         ushort? expectedNode = null, string? expectedUid = null, Action? appAcknowledged = null,
-        int baudRate = DefaultBaudRate)
+        int baudRate = DefaultBaudRate, bool throughHost = false)
     {
         ValidateBoard(expectedBoard);
         OtaChip chip = ChipForBoard(expectedBoard);
@@ -229,7 +255,7 @@ public static class F103SerialProbe
                 if (!completed)
                     TryAbort(port, unchecked((byte)(sequence + 1)), token);
             }
-        });
+        }, throughHost);
     }
 
     private static uint Transfer(SerialPort port, byte[] request, byte sequence, uint token,
@@ -493,23 +519,26 @@ public static class F103SerialProbe
     private static byte[] ExchangeFrame(SerialPort port, byte[] request, int replySize,
         bool allowNoReply = false, int timeoutMs = ReadTimeoutMs)
     {
-        port.Write(request, 0, request.Length);
+        bool relayed = port is PumpRelayPort;
+        byte[] outgoing = relayed ? BootInfoFrame.CreatePumpRelayRequest(request) : request;
+        port.Write(outgoing, 0, outgoing.Length);
 
         var deadline = Stopwatch.StartNew();
-        var frame = new byte[replySize];
+        var frame = new byte[relayed ? BootInfoFrame.PumpRelayReplyLimit : replySize];
         int received = 0;
         try
         {
-            while (received < frame.Length)
-            {
-                int remaining = timeoutMs - (int)deadline.ElapsedMilliseconds;
-                if (remaining <= 0)
-                    throw new TimeoutException();
+            ReadToSize(port, frame, relayed ? BootInfoFrame.PumpRelayHeaderSize : replySize,
+                deadline, timeoutMs, ref received);
+            if (!relayed)
+                return frame;
 
-                port.ReadTimeout = remaining;
-                received += port.Read(frame, received, frame.Length - received);
-            }
-            return frame;
+            int size = BootInfoFrame.ReadPumpRelayReplySize(frame);
+            ReadToSize(port, frame, size, deadline, timeoutMs, ref received);
+            byte[] inner = BootInfoFrame.ParsePumpRelayReply(frame.AsSpan(0, size), request[4], replySize);
+            if (inner.Length == 0 && !allowNoReply)
+                throw new TimeoutException("主控板等待泵板应答超时。");
+            return inner;
         }
         catch (TimeoutException) when (allowNoReply && received == 0)
         {
@@ -517,15 +546,29 @@ public static class F103SerialProbe
         }
     }
 
-    private static T Exchange<T>(string portName, int baudRate, Func<SerialPort, T> request)
+    private static void ReadToSize(SerialPort port, byte[] frame, int size, Stopwatch deadline, int timeoutMs, ref int received)
     {
-        using var port = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
+        while (received < size)
         {
-            Handshake = Handshake.None,
-            ReadTimeout = ReadTimeoutMs,
-            WriteTimeout = 1000,
-            NewLine = "\r\n"
-        };
+            int remaining = timeoutMs - (int)deadline.ElapsedMilliseconds;
+            if (remaining <= 0)
+                throw new TimeoutException();
+            port.ReadTimeout = remaining;
+            received += port.Read(frame, received, size - received);
+        }
+    }
+
+    private sealed class PumpRelayPort(string portName, int baudRate) :
+        SerialPort(portName, baudRate, Parity.None, 8, StopBits.One);
+
+    private static T Exchange<T>(string portName, int baudRate, Func<SerialPort, T> request, bool throughHost = false)
+    {
+        using SerialPort port = throughHost ? new PumpRelayPort(portName, baudRate) :
+            new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One);
+        port.Handshake = Handshake.None;
+        port.ReadTimeout = ReadTimeoutMs;
+        port.WriteTimeout = 1000;
+        port.NewLine = "\r\n";
 
         try
         {
