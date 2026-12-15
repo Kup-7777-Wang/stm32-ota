@@ -120,7 +120,7 @@ public partial class MainWindow
 
     private void OnConnectionSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        bool wrap = SerialPortPanel.Visibility == Visibility.Visible && e.NewSize.Width < 1030;
+        bool wrap = SerialPortPanel.Visibility == Visibility.Visible && e.NewSize.Width < 1050;
         ConnectionActions.Margin = new Thickness(0, wrap ? 3 : 20, 0, 3);
     }
 
@@ -231,11 +231,11 @@ public partial class MainWindow
         PlanRow? row = active
             ?? PlanGrid.SelectedItem as PlanRow
             ?? (_rows.Count == 1 ? _rows[0] : null);
-        ProductProfile? profile = ProfilePicker.SelectedItem as ProductProfile;
+        ProductTopologyChoice? choice = ProfilePicker.SelectedItem as ProductTopologyChoice;
         F103DetectedDevice? device = _device;
 
-        TargetName.Text = _instrument?.Model ?? (device is not null ? device.Board.GetDisplayName() : profile?.Name) ?? "待识别";
-        TargetChip.Text = row?.Chip ?? (device is not null ? "STM32F103" : profile?.Root.Chip) ?? "—";
+        TargetName.Text = _instrument?.Model ?? (device is not null ? device.Board.GetDisplayName() : choice?.Name) ?? "待识别";
+        TargetChip.Text = row?.Chip ?? (device is not null ? "STM32F103" : choice?.Topology.Root.Chip) ?? "—";
         TargetModule.Text = row?.Route ?? (device is not null ? $"{device.Board.GetDisplayName()} · {device.NodeId}" : "—");
         Version? current = row?.Module is InstrumentModule module && module.Address != device?.NodeId ? null : device?.AppVersion;
         TargetVersionCaption.Text = row?.TargetVersion is not null ? "目标固件版本" : "当前 APP 版本";

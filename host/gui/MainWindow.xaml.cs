@@ -11,6 +11,14 @@ namespace Stm32Ota.Gui;
 
 public partial class MainWindow : Window
 {
+    private static readonly ProductTopologyChoice[] ProductTopologyChoices =
+    [
+        new("IC1000-高压泵", "f103"),
+        new("IC1000-主控板", "dual-f107"),
+        new("IC1000-AS160进样器", "f103"),
+        new("IC2000-中位机", "f429-network")
+    ];
+
     private readonly ObservableCollection<PlanRow> _rows = [];
     private readonly Dictionary<string, int> _rowIndexes = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _serialAccess = new(1);
@@ -31,15 +39,21 @@ public partial class MainWindow : Window
         BaudRatePicker.ItemsSource = new[] { F103SerialProbe.DefaultBaudRate, F103SerialProbe.PumpRs485BaudRate };
         BaudRatePicker.SelectedIndex = 0;
         BaudRatePicker.SelectionChanged += OnSerialSelectionChanged;
-        ProfilePicker.ItemsSource = ProductProfiles.All;
+        ProfilePicker.ItemsSource = ProductTopologyChoices;
         ProfilePicker.SelectedIndex = 0;
     }
 
     private void OnProfileChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (ProfilePicker.SelectedItem is not ProductProfile profile)
+        if (ProfilePicker.SelectedItem is not ProductTopologyChoice choice)
             return;
 
+        AdvancedPopup.IsOpen = false;
+        CancelAutomaticHandshake();
+        _handshakeConnection = null;
+        _bootloaderLocked = false;
+
+        ProductProfile profile = choice.Topology;
         bool usesSerial = profile.Root.Link == "串口";
         bool isF103 = profile.Id == "f103";
         SerialPortPanel.Visibility = usesSerial ? Visibility.Visible : Visibility.Collapsed;
@@ -54,15 +68,11 @@ public partial class MainWindow : Window
             ShowInstrument(null);
         else
         {
-            AdvancedPopup.IsOpen = false;
-            CancelAutomaticHandshake();
-            _handshakeConnection = null;
             _device = null;
             _instrument = null;
-            _bootloaderLocked = false;
             ModeLabel.Text = "离线模拟";
             InstrumentTitle.Text = "离线模拟";
-            InstrumentDetails.Text = profile.Name;
+            InstrumentDetails.Text = choice.Name;
             RefreshDeviceDetails(null);
             LoadPlan(profile);
         }
@@ -720,9 +730,10 @@ public partial class MainWindow : Window
 
     private async void OnRun(object sender, RoutedEventArgs e)
     {
-        if (ProfilePicker.SelectedItem is not ProductProfile profile || _cancellation is not null)
+        if (ProfilePicker.SelectedItem is not ProductTopologyChoice choice || _cancellation is not null)
             return;
 
+        ProductProfile profile = choice.Topology;
         bool isInstrumentView = F103ProbePanel.Visibility == Visibility.Visible;
         bool temporaryPlan = isInstrumentView && DirectModule is null;
         bool restartDiscovery = CancelAutomaticHandshake();
@@ -745,7 +756,7 @@ public partial class MainWindow : Window
         var clock = Stopwatch.StartNew();
         StartDashboardClock(clock);
         SetDashboardStatus("模拟中");
-        AddLog($"开始模拟 · {profile.Name}");
+        AddLog($"开始模拟 · {choice.Name}");
 
         try
         {
@@ -832,6 +843,14 @@ public partial class MainWindow : Window
     }
 
     private sealed record SerialOutcome(string Message, F103AppLaunchResult? Launch = null, F103BootInfo? BootInfo = null);
+
+    private sealed record ProductTopologyChoice(string Name, ProductProfile Topology)
+    {
+        public ProductTopologyChoice(string name, string topologyId)
+            : this(name, ProductProfiles.All.Single(profile => profile.Id == topologyId)) { }
+
+        public override string ToString() => Name;
+    }
 
     private sealed record PlanRow(int Number, string Route, string Chip, string Link, string Status, string Message,
         InstrumentModule? Module = null, string? ImagePath = null, string VersionLabel = "—", int Percent = 0,

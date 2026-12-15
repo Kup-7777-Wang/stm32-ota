@@ -280,7 +280,7 @@
                     </DockPanel>
                     <Border Grid.Row="1" x:Name="ConnectionCard" Style="{StaticResource Card}" Padding="13,11">
                         <WrapPanel SizeChanged="OnConnectionSizeChanged">
-                            <StackPanel Width="164" Margin="0,0,14,3">
+                            <StackPanel Width="184" Margin="0,0,14,3">
                                 <TextBlock Text="产品拓扑" Style="{StaticResource Label}" />
                                 <ComboBox x:Name="ProfilePicker" SelectionChanged="OnProfileChanged" AutomationProperties.Name="产品拓扑" />
                             </StackPanel>
