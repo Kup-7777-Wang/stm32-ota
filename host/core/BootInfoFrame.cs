@@ -79,10 +79,11 @@ public static class BootInfoFrame
     private const byte RunAppRequest = 0x15;
     private const byte AppIdentifyRequest = 0x16;
     private const byte EnterBootloaderRequest = 0x17;
-    private const byte PumpRelayRequest = 0x18;
-    internal const int PumpRelayReplyLimit = 88;
-    internal const int PumpRelayHeaderSize = 7;
+    private const byte AddressedRequest = 0x18;
+    internal const int AddressedReplyLimit = 88;
+    internal const int AddressedHeaderSize = 7;
     internal const ushort PumpRelayNode = 103;
+    internal const ushort EgNode = 108;
     private const byte ReplyFlag = 0x80;
     private const int HeaderSize = 7;
     private const int FrameOverhead = HeaderSize + 2;
@@ -110,45 +111,47 @@ public static class BootInfoFrame
     public static byte[] CreateRunAppRequest(byte sequence) => CreateRequest(RunAppRequest, sequence);
     public static byte[] CreateAppIdentityRequest(byte sequence) => CreateRequest(AppIdentifyRequest, sequence);
 
-    internal static byte[] CreatePumpRelayRequest(byte[] request)
+    internal static byte[] CreateAddressedRequest(byte[] request, BoardType board, ushort node)
     {
         var payload = new byte[4 + 2 * request.Length];
-        BinaryPrimitives.WriteUInt16LittleEndian(payload, (ushort)BoardType.Ic1000HighPressurePump);
-        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(2), PumpRelayNode);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload, (ushort)board);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(2), node);
         System.Text.Encoding.ASCII.GetBytes(Convert.ToHexString(request), payload.AsSpan(4));
-        return CreateRequest(PumpRelayRequest, request[4], payload);
+        return CreateRequest(AddressedRequest, request[4], payload);
     }
 
-    internal static int ReadPumpRelayReplySize(ReadOnlySpan<byte> header)
+    internal static int ReadAddressedReplySize(ReadOnlySpan<byte> header)
     {
         int size = FrameOverhead + BinaryPrimitives.ReadUInt16LittleEndian(header[5..]);
-        if (header[0] != 0xA5 || header[1] != 0x5A || header[2] != 1 || header[3] != 0x98 ||
-            size is < FrameOverhead + 5 or > PumpRelayReplyLimit)
+        if (header[0] != Start1 || header[1] != Start2 || header[2] != ProtocolVersion ||
+            header[3] != (AddressedRequest | ReplyFlag) ||
+            size is < FrameOverhead + 5 or > AddressedReplyLimit)
         {
-            throw new InvalidDataException("主控板转发应答的帧头或长度无效。请确认主控板运行支持转发的 Bootloader 或 APP。");
+            throw new InvalidDataException("RS485 寻址应答的帧头或长度无效。");
         }
         return size;
     }
 
-    internal static byte[] ParsePumpRelayReply(ReadOnlySpan<byte> frame, byte sequence, int expectedReplySize)
+    internal static byte[] ParseAddressedReply(ReadOnlySpan<byte> frame, byte sequence, int expectedReplySize,
+        BoardType board, ushort node)
     {
-        ReadOnlySpan<byte> payload = ValidateReply(frame, sequence, PumpRelayRequest, frame.Length - FrameOverhead);
-        if (BinaryPrimitives.ReadUInt16LittleEndian(payload) != (ushort)BoardType.Ic1000HighPressurePump ||
-            BinaryPrimitives.ReadUInt16LittleEndian(payload[2..]) != PumpRelayNode)
-            throw new InvalidDataException("主控板转发应答的目标不是底板 16 节点 103。");
+        ReadOnlySpan<byte> payload = ValidateReply(frame, sequence, AddressedRequest, frame.Length - FrameOverhead);
+        if (BinaryPrimitives.ReadUInt16LittleEndian(payload) != (ushort)board ||
+            BinaryPrimitives.ReadUInt16LittleEndian(payload[2..]) != node)
+            throw new InvalidDataException($"应答地址与底板 {(ushort)board}、节点 {node} 不匹配。");
         if (payload[4] == 1 && payload.Length == 5)
             return [];
         if (payload[4] != 0)
-            throw new InvalidDataException($"主控板转发失败 · 状态 {payload[4]}。");
+            throw new InvalidDataException($"RS485 寻址失败 · 状态 {payload[4]}。");
         if (payload.Length != 5 + 2 * expectedReplySize)
-            throw new InvalidDataException("泵板转发应答的长度与预期不一致。");
+            throw new InvalidDataException("RS485 寻址应答的长度与预期不一致。");
         try
         {
             return Convert.FromHexString(System.Text.Encoding.ASCII.GetString(payload[5..]));
         }
         catch (FormatException error)
         {
-            throw new InvalidDataException("转发应答的编码无效。", error);
+            throw new InvalidDataException("RS485 寻址应答的编码无效。", error);
         }
     }
 
@@ -363,11 +366,14 @@ public static class BootInfoFrame
 
         if (!Enum.IsDefined(instrument))
             throw new InvalidDataException($"握手回包包含未知仪器类型 0x{(ushort)instrument:X4}。");
+        bool egLeaf = role == ModuleRole.F107Leaf && nodeId == EgNode &&
+            payload.Length == BoardIdentityPayloadSize &&
+            BinaryPrimitives.ReadUInt16LittleEndian(payload[IdentityPayloadSize..]) == (ushort)BoardType.Ic1000Generator;
         bool supportedTarget = chip switch
         {
             OtaChip.STM32F103 => instrument is (InstrumentType.F429Network or InstrumentType.F103Bench) &&
                 role == ModuleRole.F103Leaf,
-            OtaChip.STM32F107 => instrument == InstrumentType.Ic1000Host && role == ModuleRole.F107Gateway,
+            OtaChip.STM32F107 => instrument == InstrumentType.Ic1000Host && (role == ModuleRole.F107Gateway || egLeaf),
             _ => false
         };
         if (!supportedTarget || nodeId == 0)

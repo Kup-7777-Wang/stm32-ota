@@ -35,7 +35,7 @@ dotnet run --project cli --no-build -- simulate f429-network --fail 407-01/103-0
 { "board": 16, "size": 1632, "crc32": "44E4F865", "version": "1.0.0" }
 ```
 
-仪器配置由入口底板、固定拓扑、模块地址和 BIN 文件名组成。当前支持高压泵直连、主控板直连，以及经主控板升级高压泵。升级操作结束后，重新选择模块或镜像可开始下一次自动握手。APP 接入字段见 [协议 v1](../protocol/v1.md)。
+仪器配置由入口底板、固定拓扑、模块地址和 BIN 文件名组成。支持高压泵、主控板和 EG 直连，也支持经主控板升级高压泵和 EG。APP 接入字段见 [协议 v1](../protocol/v1.md)。
 
 也可单独使用「等待设备」「检测串口」「识别模块」「读取设备」「预检镜像」「写入镜像」「启动 APP」逐步联调。「写入镜像」在 Flash 回读校验后停在 Bootloader。「启动 APP」需要 Bootloader 0.7.0 或更新版本。
 
@@ -51,12 +51,26 @@ dotnet run --project cli -c Release -- write-f103 COM3 16 .\F103_App.bin
 
 CLI 先握手和预检，再分块写入并等待整镜像回读校验。通过后设备留在 Bootloader。失联后可复位设备并重新执行写入。
 
-## 通过 IC1000 主控板升级高压泵
+## EG 串口直连升级
+
+在 WPF 选择「IC1000-EG（串口直连）」以及适配器对应的 COM 口。连接 EG 的 USART1（RS232）时选 115200，连接 USART3（RS485）时选 9600，均使用 8N1。界面使用同一波特率识别、写入和确认 APP。识别到底板 11、节点 108 后，选择 `IC1000-EG.bin` 并点击「升级EG」。
+
+也可以在 `host` 目录运行下面的 CLI 命令。将 `COM5` 换成 USB 转 RS485 的实际端口。
+
+```powershell
+dotnet run --project cli -c Release -- upgrade-eg-rs485 COM5 '..\firmware\app\F103_IC1000_EG_App\MDK-ARM\F103_IC1000_EG_App\IC1000-EG.bin'
+```
+
+该命令以 9600 8N1 访问 STM32F107 的底板 11、节点 108。验证身份后完成镜像写入、Flash 回读校验和 APP 启动，再确认同一 UID 的 APP 版本。
+
+## 通过 IC1000 主控板升级下游模块
 
 1. 实板验收使用主控板 Bootloader 0.9.2、泵板 Bootloader 0.9.1 和泵板 APP 1.0.3。
 2. 上位机连接主控板 USART1（115200 8N1）。主控板 USART3 通过 RS485 连接泵板 USART1（9600 8N1）。
 3. 在 WPF 中选择「IC1000-主控板」和主控板的 COM 口。识别主控板后，选中「IC1000-高压泵」行。开启自动识别时，界面会锁定主控板 Bootloader 并识别泵板。也可用「高级」里的「识别泵板」手动发起。
 4. 为泵板选择 `IC1000-PUMP.bin`，或从固件目录匹配，再点击「升级高压泵」。界面会显示写入进度、Flash 回读校验和泵板 APP 版本。需要让主控板回到 APP 时，选中主控板行，再使用「高级 → 启动 APP」。
+
+EG 透传沿用同一拓扑和 COM 口。先将主控板更新到 Bootloader 0.9.3，再选中「IC1000-EG」行并确认底板 11、节点 108。选择 `IC1000-EG.bin`，点击「升级EG」。主控板的 PC 入口仍是 115200 8N1，泵板与 EG 共用 9600 8N1 的 RS485。选中不同模块后，界面显示各自的 UID、固件和升级状态。
 
 也可在 `host` 目录用 CLI 联调。将 `COM3` 换成主控板的实际端口，并使用泵板 Keil 工程生成的 BIN。
 

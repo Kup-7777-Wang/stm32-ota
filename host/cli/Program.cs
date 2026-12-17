@@ -51,7 +51,10 @@ if (args is ["probe-f103" or "info-f103" or "identify-f103" or "identify-f107" o
 }
 
 if (args is ["probe-pump-via-host", _] or ["upgrade-pump-via-host", _, _])
-    return RunPumpViaHost(args[1], args.Length == 3 ? args[2] : null);
+    return RunAddressedOta(args[1], args.Length == 3 ? args[2] : null);
+
+if (args is ["upgrade-eg-rs485", string egPort, string egImage])
+    return RunAddressedOta(egPort, egImage, egDirect: true);
 
 if (args is ["hold-f107-boot", string bootPort])
 {
@@ -181,7 +184,7 @@ void Cancel(object? sender, ConsoleCancelEventArgs eventArgs)
 static string FormatF107Launch(F103ImageInfo image) =>
     $"RUN_APP 已应答 · 镜像 {image.Size:N0} 字节 · CRC32 {image.Crc32:X8}";
 
-static int RunPumpViaHost(string port, string? image)
+static int RunAddressedOta(string port, string? image, bool egDirect = false)
 {
     using var cancellation = new CancellationTokenSource();
     void CancelRelay(object? sender, ConsoleCancelEventArgs e)
@@ -200,12 +203,16 @@ static int RunPumpViaHost(string port, string? image)
             Console.WriteLine($"IC1000-高压泵 · 底板 {(ushort)device.Board} · 节点 {device.NodeId} · {mode} · UID {device.Uid}");
             return 0;
         }
-        Console.WriteLine($"经主控板升级泵板 · {port} · 底板 16 · 节点 103");
-        F103ImageCheckResult result = F103SerialProbe.UpgradePumpViaHost(port, image, (done, total) =>
+        Console.WriteLine(egDirect ? $"RS485 直连升级 EG · {port} · 9600 / 8N1 · 底板 11 · 节点 108"
+            : $"经主控板升级泵板 · {port} · 底板 16 · 节点 103");
+        void ReportProgress(uint done, uint total)
         {
             if (done % 2048 == 0 || done == total)
                 Console.WriteLine($"已写入 {done:N0} / {total:N0} 字节");
-        }, cancellation.Token);
+        }
+        F103ImageCheckResult result = egDirect
+            ? F103SerialProbe.UpgradeEgRs485(port, image, ReportProgress, cancellation.Token)
+            : F103SerialProbe.UpgradePumpViaHost(port, image, ReportProgress, cancellation.Token);
         Console.WriteLine($"Flash 回读校验通过 · 镜像 {result.Image.Size:N0} 字节 · CRC32 {result.Image.Crc32:X8}");
         if (result.AppLaunch is F103AppLaunchResult launch)
         {
@@ -216,7 +223,7 @@ static int RunPumpViaHost(string port, string? image)
     }
     catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
     {
-        Console.Error.WriteLine("已取消泵板升级。");
+        Console.Error.WriteLine(egDirect ? "已取消 EG 升级。" : "已取消泵板升级。");
         return 130;
     }
     catch (Exception error) when (error is IOException or InvalidDataException or
@@ -281,6 +288,7 @@ static void PrintUsage() =>
           hold-f107-boot <COM>
           probe-pump-via-host <COM>
           upgrade-pump-via-host <COM> <image.bin>
+          upgrade-eg-rs485 <COM> <image.bin>
           profiles
           plan <profile>
           simulate <profile> [--fail <node>]

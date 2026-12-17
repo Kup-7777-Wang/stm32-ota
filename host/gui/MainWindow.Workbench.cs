@@ -21,7 +21,6 @@ public partial class MainWindow
     private bool _workflowCompleted;
     private bool _workflowFailed;
     private bool _appStartAcknowledged;
-    private bool _pumpAppStartAcknowledged;
     private string _probeStatus = string.Empty;
     private string _handshakeStatus = string.Empty;
     private string _runStatus = "等待开始";
@@ -237,7 +236,7 @@ public partial class MainWindow
         ProductTopologyChoice? choice = ProfilePicker.SelectedItem as ProductTopologyChoice;
         F103DetectedDevice? device = row is null ? _device : DeviceFor(row);
 
-        TargetName.Text = IsPumpRoute(row) ? "IC1000-高压泵"
+        TargetName.Text = IsDownstream(row) ? $"IC1000-{AddressedName(row)}"
             : _instrument?.Model ?? (device is not null ? device.Board.GetDisplayName() : choice?.Name) ?? "待识别";
         TargetChip.Text = row?.Chip ?? device?.BootInfo?.Chip.ToString() ?? choice?.Topology.Root.Chip ?? "—";
         TargetModule.Text = row?.Route ?? (device is not null ? $"{device.Board.GetDisplayName()} · {device.NodeId}" : "—");
@@ -266,13 +265,17 @@ public partial class MainWindow
         RefreshUpgradeTarget();
         SideMode.Text = device is null ? ModeLabel.Text : $"{PortPicker.SelectedItem} · {ModeLabel.Text}";
         RefreshConnectionStatus(_device);
-        bool pumpRoute = IsPumpRoute(SelectedUpgradeRow);
-        bool appStartAcknowledged = pumpRoute ? _pumpAppStartAcknowledged : _appStartAcknowledged;
+        PlanRow? row = SelectedUpgradeRow;
+        bool appStartAcknowledged = IsDownstream(row)
+            ? DownstreamFor(row)?.AppStartAcknowledged == true
+            : _appStartAcknowledged;
+        OtaChip chip = row?.Module?.Board == BoardType.Ic1000HighPressurePump
+            ? OtaChip.STM32F103 : SelectedChip;
         string mode = device is null ? "—" : appStartAcknowledged ? "APP 启动待确认"
             : device.InBootloader ? "Bootloader" : "APP";
         DeviceDetails.ItemsSource = new[]
         {
-            new DetailLine("芯片", device is null ? "—" : (device.BootInfo?.Chip ?? (pumpRoute ? OtaChip.STM32F103 : SelectedChip)).ToString()),
+            new DetailLine("芯片", device is null ? "—" : (device.BootInfo?.Chip ?? chip).ToString()),
             new DetailLine("APP 版本", device?.AppVersion?.ToString() ?? "—"),
             new DetailLine("设备状态", mode),
             new DetailLine("Flash 容量", device?.BootInfo is F103BootInfo info ? $"{info.FlashKiB} KiB" : "—"),
@@ -289,16 +292,17 @@ public partial class MainWindow
             return;
         }
 
-        bool pumpRoute = IsPumpRoute(SelectedUpgradeRow);
-        F103DetectedDevice? device = pumpRoute ? _pumpDevice : _device;
-        InstrumentTitle.Text = pumpRoute ? "IC1000-高压泵"
+        PlanRow? row = SelectedUpgradeRow;
+        bool downstream = IsDownstream(row);
+        F103DetectedDevice? device = downstream ? DeviceFor(row) : _device;
+        InstrumentTitle.Text = downstream ? $"IC1000-{AddressedName(row)}"
             : _instrument?.Model ?? device?.Board.GetDisplayName() ?? "未识别仪器";
-        InstrumentDetails.Text = pumpRoute
+        InstrumentDetails.Text = downstream
             ? device is null ? "经主控板 RS485 · 待识别"
                 : $"底板 {(ushort)device.Board} · 节点 {device.NodeId} · 经主控板 RS485"
             : device is null ? "选择串口后自动识别。旧版 APP 运行时可按复位键。"
                 : $"底板 {(ushort)device.Board} · 模块 {device.NodeId}";
-        if (!pumpRoute && device is not null && _instrument is null)
+        if (!downstream && device is not null && _instrument is null)
             InstrumentDetails.Text += "\n该设备暂无可用的升级模块清单。";
         RefreshDeviceDetails(device);
         RefreshFirmwareSummary();

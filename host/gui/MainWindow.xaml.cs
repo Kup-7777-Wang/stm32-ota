@@ -14,6 +14,7 @@ public partial class MainWindow : Window
     private static readonly ProductTopologyChoice[] ProductTopologyChoices =
     [
         new("IC1000-高压泵", "f103"),
+        new("IC1000-EG（串口直连）", "ic1000-eg"),
         new("IC1000-主控板", "ic1000-host"),
         new("IC1000-AS160进样器", "f103"),
         new("IC2000-中位机", "f429-network")
@@ -26,7 +27,7 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _handshakeCancellation;
     private SerialConnection? _handshakeConnection;
     private F103DetectedDevice? _device;
-    private F103DetectedDevice? _pumpDevice;
+    private readonly Dictionary<BoardType, DownstreamState> _downstream = [];
     private InstrumentUpgradeProfile? _instrument;
     private bool _bootloaderLocked;
     private bool _refreshingPorts;
@@ -54,18 +55,18 @@ public partial class MainWindow : Window
         CancelAutomaticHandshake();
         _handshakeConnection = null;
         _bootloaderLocked = false;
-        _pumpDevice = null;
-        _pumpAppStartAcknowledged = false;
+        _downstream.Clear();
 
         ProductProfile profile = choice.Topology;
-        bool usesSerial = profile.Root.Link == "串口";
+        bool usesSerial = profile.Root.Link is "串口" or "RS485";
         bool isF103 = profile.Id == "f103";
-        bool canUpgradeSerial = isF103 || IsF107Host;
+        bool canUpgradeSerial = isF103 || IsF107Host || IsEgDirect;
         SerialPortPanel.Visibility = usesSerial ? Visibility.Visible : Visibility.Collapsed;
         F103ProbePanel.Visibility = canUpgradeSerial ? Visibility.Visible : Visibility.Collapsed;
         BaudRatePanel.Visibility = F103ProbePanel.Visibility;
-        BaudRatePicker.Visibility = IsF107Host ? Visibility.Collapsed : Visibility.Visible;
-        FixedBaudRate.Visibility = IsF107Host ? Visibility.Visible : Visibility.Collapsed;
+        bool fixedBaud = IsF107Host;
+        BaudRatePicker.Visibility = fixedBaud ? Visibility.Collapsed : Visibility.Visible;
+        FixedBaudRate.Visibility = fixedBaud ? Visibility.Visible : Visibility.Collapsed;
         FixedBaudLabel.Text = F103SerialProbe.DefaultBaudRate.ToString();
         FirmwareColumn.Visibility = F103ProbePanel.Visibility;
         VersionColumn.Visibility = FirmwareColumn.Visibility;
@@ -111,8 +112,9 @@ public partial class MainWindow : Window
     }
 
     private bool IsF107Host => ProfilePicker.SelectedItem is ProductTopologyChoice { Topology.Id: "ic1000-host" };
+    private bool IsEgDirect => ProfilePicker.SelectedItem is ProductTopologyChoice { Topology.Id: "ic1000-eg" };
 
-    private OtaChip SelectedChip => IsF107Host ? OtaChip.STM32F107 : OtaChip.STM32F103;
+    private OtaChip SelectedChip => IsF107Host || IsEgDirect ? OtaChip.STM32F107 : OtaChip.STM32F103;
 
     private SerialConnection? SelectedConnection
     {
@@ -128,14 +130,21 @@ public partial class MainWindow : Window
 
     private readonly record struct SerialConnection(string Port, int BaudRate);
 
-    private bool IsPumpRoute(PlanRow? row) => IsF107Host && row?.Module?.Board == BoardType.Ic1000HighPressurePump;
+    private bool IsDownstream(PlanRow? row) => IsF107Host &&
+        row?.Module?.Board is BoardType.Ic1000HighPressurePump or BoardType.Ic1000Generator;
+
+    private string AddressedName(PlanRow? row) =>
+        IsEgDirect || row?.Module?.Board == BoardType.Ic1000Generator ? "EG" : "高压泵";
 
     private PlanRow? SelectedUpgradeRow => PlanGrid.SelectedItem is PlanRow selected
         ? selected.Module is not null ? selected : null
         : DirectRow;
 
+    private DownstreamState? DownstreamFor(PlanRow? row) =>
+        row?.Module is InstrumentModule module ? _downstream.GetValueOrDefault(module.Board) : null;
+
     private F103DetectedDevice? DeviceFor(PlanRow? row) =>
-        row?.Module is null ? null : IsPumpRoute(row) ? _pumpDevice : _device;
+        row?.Module is null ? null : IsDownstream(row) ? DownstreamFor(row)?.Device : _device;
 
     private void OnTargetChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -144,6 +153,17 @@ public partial class MainWindow : Window
 
         RefreshActiveDevice();
         UpdateSerialActions();
+        if (IsF107Host && _cancellation is null && SelectedUpgradeRow is PlanRow target)
+        {
+            ResetUpgradeSummary();
+            ProbeStatusText = target.Message;
+            RunProgress.Maximum = 100;
+            RunProgress.Value = target.Percent;
+            if (target.Status is "已运行" or "失败" or "待确认" or "已取消" or "已写入")
+                SetDashboardStatus(target.Status);
+            SetWorkflowStep(target.Percent == 100 ? 4 : target.ImagePath is null ? 1 : 2,
+                completed: target.Status == "已运行", failed: target.Status == "失败");
+        }
         if (PlanGrid.SelectedItem is PlanRow { Module: not null })
             UpdateAutomaticHandshake();
     }
@@ -163,12 +183,13 @@ public partial class MainWindow : Window
                 _handshakeCancellation is not null)
                 return;
 
-            if (IsPumpRoute(SelectedUpgradeRow))
+            PlanRow? row = SelectedUpgradeRow;
+            if (IsDownstream(row) && row?.Module is InstrumentModule module)
             {
-                if (_pumpDevice is null)
-                    _ = IdentifyPumpThroughHost();
+                if (DownstreamFor(row) is null)
+                    _ = IdentifyThroughHost(module);
             }
-            else if (!_bootloaderLocked && _device is F103DetectedDevice device &&
+            else if (!IsEgDirect && !_bootloaderLocked && _device is F103DetectedDevice device &&
                 DirectRowIndex >= 0 && PlanGrid.SelectedIndex == DirectRowIndex)
             {
                 _ = CaptureSelectedTarget(connection, device);
@@ -187,6 +208,8 @@ public partial class MainWindow : Window
     private async Task CaptureSelectedTarget(SerialConnection connection, F103DetectedDevice? target = null)
     {
         OtaChip chip = SelectedChip;
+        bool egDirect = IsEgDirect;
+        bool mainBoard = IsF107Host;
         using var cancellation = new CancellationTokenSource();
         _handshakeCancellation = cancellation;
         CancelButton.IsEnabled = true;
@@ -200,6 +223,9 @@ public partial class MainWindow : Window
             {
                 F103DetectedDevice device = await Task.Run(() =>
                 {
+                    if (egDirect)
+                        return F103SerialProbe.DiscoverEgDirect(connection.Port, connection.BaudRate, cancellation.Token);
+
                     if (target is null)
                         return F103SerialProbe.DiscoverDevice(connection.Port, cancellation.Token, connection.BaudRate, chip);
 
@@ -210,7 +236,7 @@ public partial class MainWindow : Window
                 if (_handshakeCancellation != cancellation)
                     return;
 
-                if (chip == OtaChip.STM32F107)
+                if (mainBoard)
                 {
                     InstrumentModule expected = InstrumentUpgradeProfile.FindByEntryBoard(BoardType.Ic1000Host)!.EntryModule;
                     if (device.Board != expected.Board || device.NodeId != expected.Address)
@@ -265,24 +291,22 @@ public partial class MainWindow : Window
     private void UpdateSerialActions()
     {
         PlanRow? row = SelectedUpgradeRow;
-        bool pumpRoute = IsPumpRoute(row);
+        bool oneClickOnly = IsDownstream(row) || IsEgDirect;
         bool available = F103ProbePanel.Visibility == Visibility.Visible &&
             _cancellation is null && SelectedConnection is not null;
-        WaitButton.IsEnabled = PingButton.IsEnabled = InfoButton.IsEnabled = available && !pumpRoute;
+        WaitButton.IsEnabled = PingButton.IsEnabled = InfoButton.IsEnabled = available && !oneClickOnly;
         WaitButton.Visibility = PingButton.Visibility = InfoButton.Visibility = ImageCheckButton.Visibility =
-            WriteButton.Visibility = StartAppButton.Visibility = pumpRoute ? Visibility.Collapsed : Visibility.Visible;
+            WriteButton.Visibility = StartAppButton.Visibility = oneClickOnly ? Visibility.Collapsed : Visibility.Visible;
         ProbeButton.IsEnabled = available;
-        ProbeButton.Content = pumpRoute ? "识别泵板" : "识别仪器";
+        ProbeButton.Content = oneClickOnly ? AddressedName(row) == "EG" ? "识别 EG" : "识别泵板" : "识别仪器";
         AdvancedButton.IsEnabled = available;
         FirmwareFolderButton.IsEnabled = available && _instrument is not null;
         SelectImageButton.IsEnabled = available && row is not null;
-        StartAppButton.IsEnabled = available && !pumpRoute && row is not null;
-        ImageCheckButton.IsEnabled = WriteButton.IsEnabled = UpgradeButton.IsEnabled =
-            StartAppButton.IsEnabled && row?.ImagePath is not null;
-        if (pumpRoute)
-            UpgradeButton.IsEnabled = available && _pumpDevice is not null && row?.ImagePath is not null;
-        UpgradeButton.Content = pumpRoute ? "升级高压泵" : IsF107Host ? "升级主控板" : "一键升级";
-        DashboardProgressLabel.Text = pumpRoute ? "高压泵升级进度" : IsF107Host ? "主控板升级进度" : "总体升级进度";
+        StartAppButton.IsEnabled = available && !oneClickOnly && row is not null;
+        UpgradeButton.IsEnabled = available && row?.ImagePath is not null && DeviceFor(row) is not null;
+        ImageCheckButton.IsEnabled = WriteButton.IsEnabled = StartAppButton.IsEnabled && UpgradeButton.IsEnabled;
+        UpgradeButton.Content = oneClickOnly ? $"升级{AddressedName(row)}" : IsF107Host ? "升级主控板" : "一键升级";
+        DashboardProgressLabel.Text = oneClickOnly ? $"{AddressedName(row)}升级进度" : IsF107Host ? "主控板升级进度" : "总体升级进度";
         RunButton.IsEnabled = _cancellation is null && (!IsF107Host || _device is null);
     }
 
@@ -313,8 +337,7 @@ public partial class MainWindow : Window
 
         if (!sameDevice)
         {
-            _pumpDevice = null;
-            _pumpAppStartAcknowledged = false;
+            _downstream.Clear();
             if (IsF107Host && ProfilePicker.SelectedItem is ProductTopologyChoice choice)
             {
                 PopulatePlan(choice.Topology, _instrument, device, showDeviceSupport: true);
@@ -384,9 +407,10 @@ public partial class MainWindow : Window
         if (_cancellation is not null || SelectedConnection is not SerialConnection connection)
             return;
         AdvancedPopup.IsOpen = false;
-        if (IsPumpRoute(SelectedUpgradeRow))
+        PlanRow? row = SelectedUpgradeRow;
+        if (IsDownstream(row) && row?.Module is InstrumentModule module)
         {
-            _ = IdentifyPumpThroughHost();
+            _ = IdentifyThroughHost(module);
             return;
         }
         CancelAutomaticHandshake();
@@ -394,14 +418,16 @@ public partial class MainWindow : Window
         _ = CaptureSelectedTarget(connection);
     }
 
-    private Task IdentifyPumpThroughHost() =>
-        RunSerialAction("正在锁定主控板 Bootloader 并识别高压泵…", (connection, token, _, _) =>
+    private Task IdentifyThroughHost(InstrumentModule module) =>
+        RunSerialAction($"正在锁定主控板 Bootloader 并识别{AddressedName(SelectedUpgradeRow)}…", (connection, token, _, _) =>
         {
-            F103DetectedDevice pump = F103SerialProbe.DiscoverPumpViaHost(connection.Port, token);
-            string mode = pump.InBootloader ? $"Bootloader {pump.BootInfo?.BootloaderVersion}" : $"APP {pump.AppVersion}";
+            F103DetectedDevice device = module.Board == BoardType.Ic1000Generator
+                ? F103SerialProbe.DiscoverEgViaHost(connection.Port, token)
+                : F103SerialProbe.DiscoverPumpViaHost(connection.Port, token);
+            string mode = device.InBootloader ? $"Bootloader {device.BootInfo?.BootloaderVersion}" : $"APP {device.AppVersion}";
             return new SerialOutcome(
-                $"已识别高压泵 · 底板 {(ushort)pump.Board} · 节点 {pump.NodeId} · {mode}\nUID {pump.Uid}",
-                DetectedPump: pump);
+                $"已识别{device.Board.GetDisplayName()} · 底板 {(ushort)device.Board} · 节点 {device.NodeId} · {mode}\nUID {device.Uid}",
+                DetectedDevice: device);
         }, canCancel: true, viaHost: true);
 
     private async void OnReadF103Info(object sender, RoutedEventArgs e)
@@ -543,20 +569,30 @@ public partial class MainWindow : Window
     private Task RunUpgrade(bool runAfterWrite)
     {
         PlanRow? row = SelectedUpgradeRow;
-        bool viaHost = IsPumpRoute(row);
+        bool viaHost = IsDownstream(row);
+        bool egDirect = IsEgDirect;
         if (row is not { Module: InstrumentModule module, ImagePath: string path } ||
-            DeviceFor(row) is not F103DetectedDevice device || (viaHost && !runAfterWrite))
+            DeviceFor(row) is not F103DetectedDevice device || ((viaHost || egDirect) && !runAfterWrite))
             return Task.CompletedTask;
 
         string name = Path.GetFileName(path);
-        string opening = viaHost ? $"经主控板升级高压泵 · {name} · 节点 {module.Address}"
+        string opening = viaHost ? $"经主控板升级{AddressedName(row)} · {name} · 节点 {module.Address}"
+            : egDirect ? $"串口直连升级 EG · {name} · 节点 {module.Address}"
             : $"等待设备 · {name} · 旧版 APP 如未响应可按复位键";
         return RunSerialAction(opening, (connection, token, progress, acknowledged) =>
         {
-            F103ImageCheckResult result = viaHost
-                ? F103SerialProbe.UpgradePumpViaHost(connection.Port, path, progress, token, device.Uid, acknowledged)
-                : F103SerialProbe.UpgradeImage(connection.Port, module.Board, path, runAfterWrite,
-                    progress, token, module.Address, device.Uid, acknowledged, connection.BaudRate);
+            F103ImageCheckResult result = (viaHost, egDirect, module.Board) switch
+            {
+                (true, _, BoardType.Ic1000Generator) =>
+                    F103SerialProbe.UpgradeEgViaHost(connection.Port, path, progress, token, device.Uid, acknowledged),
+                (true, _, _) =>
+                    F103SerialProbe.UpgradePumpViaHost(connection.Port, path, progress, token, device.Uid, acknowledged),
+                (_, true, _) =>
+                    F103SerialProbe.UpgradeEgDirect(connection.Port, path, connection.BaudRate,
+                        progress, token, device.Uid, acknowledged),
+                _ => F103SerialProbe.UpgradeImage(connection.Port, module.Board, path, runAfterWrite,
+                    progress, token, module.Address, device.Uid, acknowledged, connection.BaudRate)
+            };
             string next = result.AppLaunch?.Summary ?? "可点击「启动 APP」。";
             return new SerialOutcome($"Flash 回读校验通过 · {next}\n{result.Device}\n" +
                 $"镜像 {result.Image.Size:N0} 字节 · CRC32 {result.Image.Crc32:X8}",
@@ -581,7 +617,7 @@ public partial class MainWindow : Window
         PlanRow? row = viaHost ? SelectedUpgradeRow : DirectRow;
         int rowIndex = row?.Module is InstrumentModule module ? _rowIndexes.GetValueOrDefault(module.NodeId, -1) : -1;
         F103DetectedDevice? gateway = viaHost ? _device : null;
-        if ((isUpgrade && rowIndex < 0) || (viaHost && (!IsPumpRoute(row) || gateway is null)))
+        if ((isUpgrade && rowIndex < 0) || (viaHost && (!IsDownstream(row) || gateway is null)))
             return;
 
         using var cancellation = new CancellationTokenSource();
@@ -685,16 +721,16 @@ public partial class MainWindow : Window
                 }
             }
             ProbeStatusText = outcome.Message.Split('\n', 2)[0];
-            string status = ApplyAppOutcome(outcome, viaHost);
+            string status = ApplyAppOutcome(outcome, row, viaHost);
             AddLog(outcome.Message, status == "待确认" ? "WARN" : status == "失败" ? "ERROR" : "OK");
-            if (outcome.DetectedPump is not null && rowIndex >= 0)
+            if (outcome.DetectedDevice is not null && rowIndex >= 0)
             {
-                PlanRow pumpRow = _rows[rowIndex];
-                ReplaceRow(rowIndex, pumpRow with
+                PlanRow deviceRow = _rows[rowIndex];
+                ReplaceRow(rowIndex, deviceRow with
                 {
-                    Status = pumpRow.Status is "待识别" or "离线" ? "已识别" : pumpRow.Status,
+                    Status = deviceRow.Status is "待识别" or "离线" ? "已识别" : deviceRow.Status,
                     Message = ProbeStatusText,
-                    VersionLabel = outcome.DetectedPump.BootInfo?.BootloaderVersion.ToString() ?? pumpRow.VersionLabel
+                    VersionLabel = outcome.DetectedDevice.BootInfo?.BootloaderVersion.ToString() ?? deviceRow.VersionLabel
                 });
             }
             if (validatesImage)
@@ -731,10 +767,9 @@ public partial class MainWindow : Window
                 SetUpgradeStatus(rowIndex, "失败", error.Message);
                 SetDashboardStatus("升级失败");
             }
-            else if (viaHost && rowIndex >= 0)
+            else if (viaHost && rowIndex >= 0 && row?.Module is InstrumentModule failedModule)
             {
-                _pumpDevice = null;
-                _pumpAppStartAcknowledged = false;
+                _downstream.Remove(failedModule.Board);
                 ReplaceRow(rowIndex, _rows[rowIndex] with { Status = "离线", Message = error.Message, VersionLabel = "—" });
                 RefreshActiveDevice();
             }
@@ -770,8 +805,7 @@ public partial class MainWindow : Window
     {
         if (viaHost)
         {
-            _pumpDevice = device;
-            _pumpAppStartAcknowledged = appStartAcknowledged;
+            _downstream[device.Board] = new DownstreamState(device, appStartAcknowledged);
         }
         else
         {
@@ -781,17 +815,22 @@ public partial class MainWindow : Window
         RefreshActiveDevice();
     }
 
-    private string ApplyAppOutcome(SerialOutcome outcome, bool viaHost)
+    private string ApplyAppOutcome(SerialOutcome outcome, PlanRow? row, bool viaHost)
     {
-        if (outcome.DetectedPump is F103DetectedDevice detected)
+        if (outcome.DetectedDevice is F103DetectedDevice detected)
             SetOperationDevice(detected, viaHost: true, appStartAcknowledged: false);
-        else if (viaHost && outcome.Launch?.Status == F103AppStatus.IdentityMismatch)
+        else if (outcome.Launch?.Status == F103AppStatus.IdentityMismatch && (viaHost || IsEgDirect))
         {
-            _pumpDevice = null;
-            _pumpAppStartAcknowledged = false;
+            if (viaHost && row?.Module is InstrumentModule module)
+                _downstream.Remove(module.Board);
+            else
+            {
+                _device = null;
+                _appStartAcknowledged = false;
+            }
             RefreshActiveDevice();
         }
-        else if ((viaHost ? _pumpDevice : _device) is F103DetectedDevice device &&
+        else if (DeviceFor(row) is F103DetectedDevice device &&
             (outcome.BootInfo is not null || outcome.Launch is not null))
         {
             if (outcome.BootInfo is F103BootInfo boot)
@@ -909,10 +948,10 @@ public partial class MainWindow : Window
         {
             bool entry = step.Node.Id == profile.Root.Id;
             InstrumentModule? module = instrument?.Steps.FirstOrDefault(item => item.Module.NodeId == step.Node.Id)?.Module;
-            bool pumpRoute = showDeviceSupport && step.Node.Id == "ic1000-pump";
-            bool unsupported = showDeviceSupport && !entry && !pumpRoute;
-            string status = unsupported ? "待接入" : pumpRoute || (showDeviceSupport && module is null) ? "待识别" : "待执行";
-            string message = pumpRoute ? module is not null ? "选中此行以通过主控板识别高压泵" : "请先识别主控板"
+            bool downstream = showDeviceSupport && step.Node.Id is "ic1000-pump" or "ic1000-eluent";
+            bool unsupported = showDeviceSupport && !entry && !downstream;
+            string status = unsupported ? "待接入" : downstream || (showDeviceSupport && module is null) ? "待识别" : "待执行";
+            string message = downstream ? module is not null ? $"选中此行以通过主控板识别{step.Node.Name}" : "请先识别主控板"
                 : unsupported ? "等待 USART3 转发升级接入" : string.Empty;
             string version = entry && module is not null ? device?.BootInfo?.BootloaderVersion.ToString() ?? "—" : "—";
             _rowIndexes.Add(step.Node.Id, _rows.Count);
@@ -1051,7 +1090,9 @@ public partial class MainWindow : Window
     }
 
     private sealed record SerialOutcome(string Message, F103AppLaunchResult? Launch = null, F103BootInfo? BootInfo = null,
-        F103DetectedDevice? DetectedPump = null);
+        F103DetectedDevice? DetectedDevice = null);
+
+    private sealed record DownstreamState(F103DetectedDevice Device, bool AppStartAcknowledged);
 
     private sealed record ProductTopologyChoice(string Name, ProductProfile Topology)
     {

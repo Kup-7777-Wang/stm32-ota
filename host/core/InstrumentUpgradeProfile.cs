@@ -12,12 +12,21 @@ public sealed class InstrumentUpgradeProfile
         new ProductProfile("ic1000-pump", "IC1000-PUMP", new UpgradeNode("103", "STM32F103", "串口", [])),
         [new("103", 103, BoardType.Ic1000HighPressurePump, "IC1000-PUMP.bin")]);
 
+    private static readonly InstrumentModule EgModule =
+        new("ic1000-eluent", BootInfoFrame.EgNode, BoardType.Ic1000Generator, "IC1000-EG.bin");
+
+    private static readonly InstrumentUpgradeProfile Ic1000Eg = new(
+        "IC1000-EG",
+        ProductProfiles.All.Single(profile => profile.Id == "ic1000-eg"),
+        [EgModule]);
+
     private static readonly InstrumentUpgradeProfile Ic1000Host = new(
         "IC1000-主控板",
         ProductProfiles.All.Single(profile => profile.Id == "ic1000-host"),
         [
             new("ic1000-host", 107, BoardType.Ic1000Host, "IC1000-HOST.bin"),
-            new("ic1000-pump", BootInfoFrame.PumpRelayNode, BoardType.Ic1000HighPressurePump, "IC1000-PUMP.bin")
+            new("ic1000-pump", BootInfoFrame.PumpRelayNode, BoardType.Ic1000HighPressurePump, "IC1000-PUMP.bin"),
+            EgModule
         ]);
 
     public string Model { get; }
@@ -38,6 +47,7 @@ public sealed class InstrumentUpgradeProfile
     {
         BoardType.Ic1000HighPressurePump => Ic1000Pump,
         BoardType.Ic1000Host => Ic1000Host,
+        BoardType.Ic1000Generator => Ic1000Eg,
         _ => null
     };
 
