@@ -91,18 +91,20 @@ static uint16_t decode(const uint8_t *encoded, uint16_t encoded_size, uint8_t *i
     return valid_frame(inner, size) ? size : 0U;
 }
 
-static uint8_t for_pump(const uint8_t *frame)
+static uint8_t matches_target(const uint8_t *frame, uint16_t board, uint16_t node)
 {
-    return read_u16(frame + OTA_ROUTE_HEADER_SIZE) == OTA_ROUTE_PUMP_BOARD &&
-           read_u16(frame + OTA_ROUTE_HEADER_SIZE + 2U) == OTA_ROUTE_PUMP_NODE;
+    return read_u16(frame + OTA_ROUTE_HEADER_SIZE) == board &&
+           read_u16(frame + OTA_ROUTE_HEADER_SIZE + 2U) == node;
 }
 
-uint16_t OtaRoute_UnwrapPumpRequest(const uint8_t *frame, uint16_t size, uint8_t *inner, uint16_t capacity)
+uint16_t OtaRoute_UnwrapRequest(const uint8_t *frame, uint16_t size, uint16_t board, uint16_t node,
+                               uint8_t *inner, uint16_t capacity)
 {
     const uint16_t prefix = OTA_ROUTE_OVERHEAD + 4U;
     uint16_t length;
 
-    if (size < prefix || frame[3] != OTA_ROUTE_REQUEST || !valid_frame(frame, size) || !for_pump(frame)) {
+    if (size < prefix || frame[3] != OTA_ROUTE_REQUEST ||
+        !valid_frame(frame, size) || !matches_target(frame, board, node)) {
         return 0U;
     }
     length = decode(frame + OTA_ROUTE_HEADER_SIZE + 4U, size - prefix, inner, capacity);
@@ -113,8 +115,40 @@ uint16_t OtaRoute_UnwrapPumpRequest(const uint8_t *frame, uint16_t size, uint8_t
     return ((inner[3] >= 1U && inner[3] <= 3U) || (inner[3] >= 0x10U && inner[3] <= 0x17U)) ? length : 0U;
 }
 
-uint16_t OtaRoute_WrapPumpReply(uint8_t sequence, OtaRouteStatus status, const uint8_t *inner, uint16_t length,
-                               uint8_t reply[OTA_ROUTE_REPLY_MAX])
+uint16_t OtaRoute_UnwrapPumpRequest(const uint8_t *frame, uint16_t size, uint8_t *inner, uint16_t capacity)
+{
+    return OtaRoute_UnwrapRequest(frame, size, OTA_ROUTE_PUMP_BOARD, OTA_ROUTE_PUMP_NODE, inner, capacity);
+}
+
+uint16_t OtaRoute_UnwrapIc1000Request(const uint8_t *frame, uint16_t size, OtaRouteAddress *target,
+                                     uint8_t *inner, uint16_t capacity)
+{
+    if (size < OTA_ROUTE_OVERHEAD + 4U) {
+        return 0U;
+    }
+
+    target->board = read_u16(frame + OTA_ROUTE_HEADER_SIZE);
+    target->node = read_u16(frame + OTA_ROUTE_HEADER_SIZE + 2U);
+    if ((target->board == OTA_ROUTE_PUMP_BOARD && target->node == OTA_ROUTE_PUMP_NODE) ||
+        (target->board == OTA_ROUTE_EG_BOARD && target->node == OTA_ROUTE_EG_NODE)) {
+        return OtaRoute_UnwrapRequest(frame, size, target->board, target->node, inner, capacity);
+    }
+    return 0U;
+}
+
+uint32_t OtaRoute_ReplyTimeoutMs(uint8_t command)
+{
+    if (command == 0x11U || command == 0x13U) {
+        return 15000U; /* Flash erase or full-image verification. */
+    }
+    if (command == 0x12U || command == 0x15U) {
+        return 1200U;
+    }
+    return 200U;
+}
+
+uint16_t OtaRoute_WrapReply(uint16_t board, uint16_t node, uint8_t sequence, OtaRouteStatus status,
+                           const uint8_t *inner, uint16_t length, uint8_t reply[OTA_ROUTE_REPLY_MAX])
 {
     static const char hex[] = "0123456789ABCDEF";
     uint16_t payload_size;
@@ -134,8 +168,8 @@ uint16_t OtaRoute_WrapPumpReply(uint8_t sequence, OtaRouteStatus status, const u
     reply[3] = OTA_ROUTE_REPLY;
     reply[4] = sequence;
     write_u16(reply + 5U, payload_size);
-    write_u16(reply + 7U, OTA_ROUTE_PUMP_BOARD);
-    write_u16(reply + 9U, OTA_ROUTE_PUMP_NODE);
+    write_u16(reply + 7U, board);
+    write_u16(reply + 9U, node);
     reply[11] = (uint8_t)status;
     for (index = 0U; index < length; ++index) {
         reply[12U + 2U * index] = (uint8_t)hex[inner[index] >> 4];
@@ -145,16 +179,30 @@ uint16_t OtaRoute_WrapPumpReply(uint8_t sequence, OtaRouteStatus status, const u
     return size;
 }
 
-uint8_t OtaRoute_CheckPumpReply(const uint8_t *frame, uint16_t size, uint8_t sequence, uint8_t expectedCommand)
+uint16_t OtaRoute_WrapPumpReply(uint8_t sequence, OtaRouteStatus status, const uint8_t *inner, uint16_t length,
+                               uint8_t reply[OTA_ROUTE_REPLY_MAX])
+{
+    return OtaRoute_WrapReply(OTA_ROUTE_PUMP_BOARD, OTA_ROUTE_PUMP_NODE, sequence, status, inner, length, reply);
+}
+
+uint8_t OtaRoute_CheckReply(const uint8_t *frame, uint16_t size, OtaRouteAddress target,
+                            uint8_t sequence, uint8_t expectedCommand)
 {
     uint8_t inner[OTA_ROUTE_APP_MAX];
     const uint16_t prefix = OTA_ROUTE_OVERHEAD + 5U;
     uint16_t length;
 
     if (size < prefix || frame[3] != OTA_ROUTE_REPLY || frame[4] != sequence ||
-        !valid_frame(frame, size) || !for_pump(frame) || frame[11] != OTA_ROUTE_OK) {
+        !valid_frame(frame, size) || !matches_target(frame, target.board, target.node) ||
+        frame[11] != OTA_ROUTE_OK) {
         return 0U;
     }
     length = decode(frame + OTA_ROUTE_HEADER_SIZE + 5U, size - prefix, inner, sizeof(inner));
     return length != 0U && inner[3] == expectedCommand && inner[4] == sequence;
+}
+
+uint8_t OtaRoute_CheckPumpReply(const uint8_t *frame, uint16_t size, uint8_t sequence, uint8_t expectedCommand)
+{
+    const OtaRouteAddress pump = {OTA_ROUTE_PUMP_BOARD, OTA_ROUTE_PUMP_NODE};
+    return OtaRoute_CheckReply(frame, size, pump, sequence, expectedCommand);
 }

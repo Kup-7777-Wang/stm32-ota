@@ -8,6 +8,9 @@
 #define HEARTBEAT_INTERVAL_MS 500U
 #define UART_REPLY_MARGIN_MS 20U
 #define RX_QUEUE_SIZE 512U
+/* PD10 is inverted before MAX485 DE and /RE. */
+#define BUS_TX_LEVEL GPIO_PIN_RESET
+#define BUS_RX_LEVEL GPIO_PIN_SET
 
 typedef struct {
     uint32_t tick;
@@ -35,7 +38,7 @@ static uint32_t last_blink;
 static uint32_t last_pc_rx;
 static OtaRouteReceiver pc_rx;
 static OtaRouteReceiver bus_rx;
-static uint8_t pump_request[OTA_ROUTE_INNER_MAX];
+static uint8_t downstream_request[OTA_ROUTE_INNER_MAX];
 static uint8_t route_error[OTA_ROUTE_REPLY_MAX];
 
 static bool can_enter_bootloader(void *context)
@@ -120,22 +123,11 @@ static HAL_StatusTypeDef send_frame(UART_HandleTypeDef *uart, const uint8_t *byt
     return HAL_UART_Transmit(uart, bytes, size, timeout);
 }
 
-static uint32_t pump_reply_timeout(uint8_t command)
-{
-    if (command == 0x11U || command == 0x13U) {
-        return 15000U; /* Flash erase and full-image verification. */
-    }
-    if (command == 0x12U || command == 0x15U) {
-        return 1200U;
-    }
-    return 200U;
-}
-
-static uint16_t receive_pump_reply(uint8_t sequence, uint8_t command)
+static uint16_t receive_downstream_reply(OtaRouteAddress target, uint8_t sequence, uint8_t command)
 {
     uint32_t start = HAL_GetTick();
     uint32_t last_byte = start;
-    uint32_t timeout = pump_reply_timeout(command);
+    uint32_t timeout = OtaRoute_ReplyTimeoutMs(command);
 
     bus_rx.count = 0U;
     while (HAL_GetTick() - start < timeout) {
@@ -149,7 +141,7 @@ static uint16_t receive_pump_reply(uint8_t sequence, uint8_t command)
             }
             last_byte = now;
             size = OtaRoute_ReceiveByte(&bus_rx, byte);
-            if (size != 0U && OtaRoute_CheckPumpReply(bus_rx.bytes, size, sequence, (uint8_t)(command | 0x80U))) {
+            if (size != 0U && OtaRoute_CheckReply(bus_rx.bytes, size, target, sequence, (uint8_t)(command | 0x80U))) {
                 return size;
             }
         }
@@ -157,9 +149,11 @@ static uint16_t receive_pump_reply(uint8_t sequence, uint8_t command)
     return 0U;
 }
 
-static void forward_to_pump(const uint8_t *frame, uint16_t size)
+static void forward_downstream(const uint8_t *frame, uint16_t size)
 {
-    uint16_t inner_size = OtaRoute_UnwrapPumpRequest(frame, size, pump_request, sizeof(pump_request));
+    OtaRouteAddress target = {0U, 0U};
+    uint16_t inner_size = OtaRoute_UnwrapIc1000Request(frame, size, &target,
+                                                      downstream_request, sizeof(downstream_request));
     OtaRouteStatus status = OTA_ROUTE_BAD_REQUEST;
     uint16_t reply_size;
     uint8_t sequence = frame[4];
@@ -167,13 +161,13 @@ static void forward_to_pump(const uint8_t *frame, uint16_t size)
     if (inner_size != 0U) {
         HAL_StatusTypeDef sent;
 
-        HAL_GPIO_WritePin(USART3_EN_GPIO_Port, USART3_EN_Pin, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(USART3_EN_GPIO_Port, USART3_EN_Pin, BUS_TX_LEVEL);
         sent = send_frame(&huart3, frame, size);
         /* Discard any transmit echo before enabling the RS485 receiver. */
         __HAL_UART_CLEAR_OREFLAG(&huart3);
-        HAL_GPIO_WritePin(USART3_EN_GPIO_Port, USART3_EN_Pin, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(USART3_EN_GPIO_Port, USART3_EN_Pin, BUS_RX_LEVEL);
         if (sent == HAL_OK) {
-            reply_size = receive_pump_reply(sequence, pump_request[3]);
+            reply_size = receive_downstream_reply(target, sequence, downstream_request[3]);
             if (reply_size != 0U) {
                 (void)send_frame(&huart1, bus_rx.bytes, reply_size);
                 return;
@@ -183,7 +177,7 @@ static void forward_to_pump(const uint8_t *frame, uint16_t size)
             status = OTA_ROUTE_LINK_ERROR;
         }
     }
-    reply_size = OtaRoute_WrapPumpReply(sequence, status, NULL, 0U, route_error);
+    reply_size = OtaRoute_WrapReply(target.board, target.node, sequence, status, NULL, 0U, route_error);
     (void)send_frame(&huart1, route_error, reply_size);
 }
 
@@ -198,7 +192,7 @@ void IC1000_MainOtaInit(void)
     }
     OtaApp_Init(&parser, &identity, can_enter_bootloader, NULL);
     last_blink = HAL_GetTick();
-    HAL_GPIO_WritePin(USART3_EN_GPIO_Port, USART3_EN_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(USART3_EN_GPIO_Port, USART3_EN_Pin, BUS_RX_LEVEL);
     __HAL_UART_CLEAR_OREFLAG(&huart1);
     arm_receive();
 }
@@ -220,7 +214,7 @@ void IC1000_MainOtaPoll(void)
     last_pc_rx = received.tick;
     size = OtaRoute_ReceiveByte(&pc_rx, received.byte);
     if (size != 0U && pc_rx.bytes[3] == OTA_ROUTE_REQUEST) {
-        forward_to_pump(pc_rx.bytes, size);
+        forward_downstream(pc_rx.bytes, size);
         return;
     }
     if (size > OTA_APP_MAX_REQUEST_SIZE) {

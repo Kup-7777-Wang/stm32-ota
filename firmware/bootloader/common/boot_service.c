@@ -14,23 +14,10 @@ static uint8_t route_reply[OTA_ROUTE_REPLY_MAX];
 #ifdef BOOT_GATEWAY_BUS_LINK
 static OtaRouteReceiver downstream_rx;
 
-static uint32_t pump_reply_timeout(uint8_t command)
-{
-  if (command == 0x11U || command == 0x13U)
-  {
-    return 15000U; /* Flash erase and full-image verification. */
-  }
-  if (command == 0x12U || command == 0x15U)
-  {
-    return 1200U;
-  }
-  return 200U;
-}
-
-static uint16_t receive_pump_reply(uint8_t sequence, uint8_t command)
+static uint16_t receive_downstream_reply(OtaRouteAddress address, uint8_t sequence, uint8_t command)
 {
   uint32_t start = HAL_GetTick();
-  uint32_t timeout = pump_reply_timeout(command);
+  uint32_t timeout = OtaRoute_ReplyTimeoutMs(command);
   downstream_rx.count = 0U;
   while (HAL_GetTick() - start < timeout)
   {
@@ -51,7 +38,7 @@ static uint16_t receive_pump_reply(uint8_t sequence, uint8_t command)
       continue;
     }
     size = OtaRoute_ReceiveByte(&downstream_rx, byte);
-    if (size != 0U && OtaRoute_CheckPumpReply(downstream_rx.bytes, size, sequence, (uint8_t)(command | 0x80U)))
+    if (size != 0U && OtaRoute_CheckReply(downstream_rx.bytes, size, address, sequence, (uint8_t)(command | 0x80U)))
     {
       return size;
     }
@@ -59,15 +46,16 @@ static uint16_t receive_pump_reply(uint8_t sequence, uint8_t command)
   return 0U;
 }
 
-static uint16_t relay_pump_frame(const uint8_t *frame, uint16_t size, const uint8_t **response)
+static uint16_t relay_downstream_frame(const uint8_t *frame, uint16_t size, const uint8_t **response)
 {
+  OtaRouteAddress target = {0U, 0U};
   OtaRouteStatus status = OTA_ROUTE_BAD_REQUEST;
-  if (OtaRoute_UnwrapPumpRequest(frame, size, route_inner, sizeof(route_inner)) != 0U)
+  if (OtaRoute_UnwrapIc1000Request(frame, size, &target, route_inner, sizeof(route_inner)) != 0U)
   {
     BootSerial_DiscardInput(BOOT_GATEWAY_BUS_LINK);
     if (BootSerial_Reply(BOOT_GATEWAY_BUS_LINK, frame, size) == HAL_OK)
     {
-      uint16_t reply_size = receive_pump_reply(frame[4], route_inner[3]);
+      uint16_t reply_size = receive_downstream_reply(target, frame[4], route_inner[3]);
       if (reply_size != 0U)
       {
         *response = downstream_rx.bytes;
@@ -81,7 +69,7 @@ static uint16_t relay_pump_frame(const uint8_t *frame, uint16_t size, const uint
     }
   }
   *response = route_reply;
-  return OtaRoute_WrapPumpReply(frame[4], status, 0, 0U, route_reply);
+  return OtaRoute_WrapReply(target.board, target.node, frame[4], status, 0, 0U, route_reply);
 }
 #endif
 
@@ -106,12 +94,19 @@ static uint16_t receive_routed_link(BootInfoReceiver *receiver, BootInfoSession 
     return 0U;
   }
   routed = frame[3] == OTA_ROUTE_REQUEST;
+#ifdef BOOT_SERIAL_ROUTE_ADDRESSED_ONLY
+  if (!routed)
+  {
+    return 0U;
+  }
+#endif
   if (routed)
   {
 #ifdef BOOT_GATEWAY_BUS_LINK
-    return relay_pump_frame(frame, size, response);
+    return relay_downstream_frame(frame, size, response);
 #else
-    size = OtaRoute_UnwrapPumpRequest(frame, size, route_inner, sizeof(route_inner));
+    size = OtaRoute_UnwrapRequest(frame, size, device->board_type, device->node_id,
+                                  route_inner, sizeof(route_inner));
     frame = route_inner;
 #endif
   }
@@ -126,7 +121,8 @@ static uint16_t receive_routed_link(BootInfoReceiver *receiver, BootInfoSession 
   if (routed && reply_size != 0U)
   {
     *response = route_reply;
-    return OtaRoute_WrapPumpReply(frame[4], OTA_ROUTE_OK, reply, reply_size, route_reply);
+    return OtaRoute_WrapReply(device->board_type, device->node_id, frame[4], OTA_ROUTE_OK,
+                              reply, reply_size, route_reply);
   }
   return reply_size;
 }
