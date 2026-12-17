@@ -23,6 +23,7 @@ ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0.17134
 OutputBaseFilename=STM32-OTA-Setup
+SetupIconFile=..\gui\Assets\Stm32Ota.ico
 ShowLanguageDialog=no
 Compression=lzma2
 SolidCompression=yes

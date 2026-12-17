@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidatePattern('\A(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\z')]
-    [string]$Version = '1.0.0',
+    [string]$Version = '1.0.1',
 
     [string]$IsccPath
 )
