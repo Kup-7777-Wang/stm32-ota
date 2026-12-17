@@ -209,6 +209,18 @@ public partial class MainWindow
     private void RefreshFirmwareSummary()
     {
         RefreshUpgradeTarget();
+        if (IsF107Host)
+        {
+            var items = GetHostUpgradeItems();
+            FirmwareSummary.Text = items.Count > 0
+                ? $"已选 {items.Count} 个 · {string.Join(" → ", items.Select(item => item.Name))}"
+                : _instrument is null ? "识别主控板后选择固件" : "为要升级的模块选择 BIN";
+            FirmwareSummary.ToolTip = items.Count > 0
+                ? string.Join("\n", items.Select(item => $"{item.Name} · {Path.GetFileName(item.Path)}"))
+                : null;
+            return;
+        }
+
         PlanRow[] modules = _rows.Where(row => row.Module is not null).ToArray();
         PlanRow? target = SelectedUpgradeRow;
         if (target?.ImagePath is string path)

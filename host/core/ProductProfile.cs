@@ -23,8 +23,8 @@ public static class ProductProfiles
             new("ic1000-eluent", "STM32F107", "串口", [], Name: "IC1000-EG")),
         new("ic1000-host", "IC1000-主控板", new("ic1000-host", "STM32F107", "串口",
             [
-                new("ic1000-pump", "STM32F103", "RS485", [], Name: "IC1000-高压泵"),
-                new("ic1000-eluent", "STM32F107", "RS485", [], Name: "IC1000-EG")
+                new("ic1000-eluent", "STM32F107", "RS485", [], Name: "IC1000-EG"),
+                new("ic1000-pump", "STM32F103", "RS485", [], Name: "IC1000-高压泵")
             ], Name: "IC1000-主控板"), ShowDirectRoutes: true),
         new("f429-network", "F429 网口多模块", new("429", "STM32F429", "以太网",
             Enumerable.Range(1, 4).Select(index => new UpgradeNode(

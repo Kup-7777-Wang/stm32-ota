@@ -317,6 +317,10 @@
                                 <Button Content="刷新串口" Click="OnRefreshPorts" Margin="0,0,12,0"
                                         Visibility="{Binding Visibility, ElementName=SerialPortPanel}"
                                         IsEnabled="{Binding IsEnabled, ElementName=SerialPortPanel}" />
+                                <Button x:Name="StartHostAppButton" Content="启动主控板 APP" Click="OnStartApp"
+                                        Visibility="Collapsed" IsEnabled="False" Margin="0,0,7,0"
+                                        ToolTip="识别到主控板处于 Bootloader 后，可启动已写入的 APP。"
+                                        ToolTipService.ShowOnDisabled="True" />
                                 <Button x:Name="RunButton" Content="开始模拟" Click="OnRun" Margin="0,0,7,0" />
                                 <Button x:Name="CancelButton" Content="取消" Click="OnCancel" IsEnabled="False" />
                             </StackPanel>
@@ -493,15 +497,30 @@
                                         <DataGridTemplateColumn x:Name="FirmwareColumn" Header="固件镜像" Width="19*" MinWidth="101" Visibility="Collapsed">
                                             <DataGridTemplateColumn.CellTemplate>
                                                 <DataTemplate>
-                                                    <Button Click="OnChooseImage" Style="{StaticResource ImageChooser}" ToolTip="{Binding FirmwareTooltip}"
-                                                            IsEnabled="{Binding CanSelectFirmware}" ToolTipService.ShowOnDisabled="True"
-                                                            AutomationProperties.Name="选择模块 BIN">
-                                                        <DockPanel>
-                                                            <TextBlock DockPanel.Dock="Left" Text="&#xE8A5;" FontFamily="Segoe MDL2 Assets"
-                                                                       Foreground="{StaticResource Accent}" Margin="0,0,7,0" VerticalAlignment="Center" />
-                                                            <TextBlock Text="{Binding FirmwareLabel}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                                        </DockPanel>
-                                                    </Button>
+                                                    <DockPanel>
+                                                        <Button DockPanel.Dock="Right" Content="×" Click="OnClearModuleImage"
+                                                                Margin="4,0,0,0" ToolTip="从本次升级移除此模块"
+                                                                AutomationProperties.Name="清除模块 BIN">
+                                                            <Button.Style>
+                                                                <Style TargetType="Button" BasedOn="{StaticResource Small}">
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding ImagePath}" Value="{x:Null}">
+                                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Button.Style>
+                                                        </Button>
+                                                        <Button Click="OnChooseImage" Style="{StaticResource ImageChooser}" ToolTip="{Binding FirmwareTooltip}"
+                                                                IsEnabled="{Binding CanSelectFirmware}" ToolTipService.ShowOnDisabled="True"
+                                                                AutomationProperties.Name="选择模块 BIN">
+                                                            <DockPanel>
+                                                                <TextBlock DockPanel.Dock="Left" Text="&#xE8A5;" FontFamily="Segoe MDL2 Assets"
+                                                                           Foreground="{StaticResource Accent}" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                                                <TextBlock Text="{Binding FirmwareLabel}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                            </DockPanel>
+                                                        </Button>
+                                                    </DockPanel>
                                                 </DataTemplate>
                                             </DataGridTemplateColumn.CellTemplate>
                                         </DataGridTemplateColumn>

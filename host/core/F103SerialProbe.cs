@@ -211,10 +211,7 @@ public static class F103SerialProbe
     {
         ValidateBoard(expectedBoard);
         OtaChip chip = chipOverride ?? ChipForBoard(expectedBoard);
-        byte[] data = F103ImageInfo.ReadImage(path);
-        ValidateVectors(data, chip);
-        F103ImageInfo image = F103ImageInfo.Calculate(data);
-        Version? expectedVersion = F103FirmwareManifest.ReadExpectedVersion(path, expectedBoard, image);
+        var (data, image, expectedVersion) = ReadUpgradeImage(path, expectedBoard, chip);
         cancellationToken.ThrowIfCancellationRequested();
 
         return Exchange(portName, baudRate, port =>
@@ -334,8 +331,24 @@ public static class F103SerialProbe
         }
     }
 
+    public static void ValidateUpgradeImage(string path, BoardType board)
+    {
+        ValidateBoard(board);
+        ReadUpgradeImage(path, board, ChipForBoard(board));
+    }
+
+    private static (byte[] Data, F103ImageInfo Image, Version? ExpectedVersion) ReadUpgradeImage(
+        string path, BoardType board, OtaChip chip)
+    {
+        byte[] data = F103ImageInfo.ReadImage(path);
+        ValidateVectors(data, chip);
+        F103ImageInfo image = F103ImageInfo.Calculate(data);
+        Version? expectedVersion = F103FirmwareManifest.ReadExpectedVersion(path, board, image);
+        return (data, image, expectedVersion);
+    }
+
     private static OtaChip ChipForBoard(BoardType board) =>
-        board == BoardType.Ic1000Host ? OtaChip.STM32F107 : OtaChip.STM32F103;
+        board is BoardType.Ic1000Host or BoardType.Ic1000Generator ? OtaChip.STM32F107 : OtaChip.STM32F103;
 
     private static void ValidateVectors(ReadOnlySpan<byte> data, OtaChip chip)
     {
