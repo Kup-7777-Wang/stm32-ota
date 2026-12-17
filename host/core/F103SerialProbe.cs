@@ -5,7 +5,10 @@ using System.IO.Ports;
 namespace Stm32Ota.Core;
 
 public sealed record F103DetectedDevice(BoardType Board, ushort NodeId, string Uid, bool InBootloader,
-    F103BootInfo? BootInfo = null, Version? AppVersion = null);
+    F103BootInfo? BootInfo = null, Version? AppVersion = null)
+{
+    public bool UsesAddressedFrames { get; init; }
+}
 
 public static class F103SerialProbe
 {
@@ -54,23 +57,27 @@ public static class F103SerialProbe
         int baudRate = DefaultBaudRate, OtaChip chip = OtaChip.STM32F103) =>
         Exchange(portName, baudRate, port => DiscoverDevice(port, chip, cancellationToken));
 
-    public static F103DetectedDevice DiscoverPumpViaHost(string portName, CancellationToken cancellationToken) =>
-        DiscoverTarget(portName, DefaultBaudRate, OtaChip.STM32F103, PumpAddress, cancellationToken,
+    public static F103DetectedDevice DiscoverPumpViaHost(string portName, CancellationToken cancellationToken,
+        int baudRate = DefaultBaudRate) =>
+        DiscoverTarget(portName, baudRate, OtaChip.STM32F103, PumpAddress, cancellationToken,
             "请确认主控板和泵板均已运行支持转发寻址的固件。", route: PumpAddress);
 
     public static F103DetectedDevice DiscoverEgDirect(string portName, int baudRate, CancellationToken cancellationToken) =>
         DiscoverTarget(portName, baudRate, OtaChip.STM32F107, EgAddress, cancellationToken,
-            "请核对所选波特率和 EG 的串口接线。", route: EgDirectRoute(baudRate));
+            "请核对所选波特率和 EG 的串口接线。", route: null, detectEgFraming: true);
 
     public static F103DetectedDevice DiscoverEgRs485(string portName, CancellationToken cancellationToken) =>
-        DiscoverEgDirect(portName, EgRs485BaudRate, cancellationToken);
+        DiscoverTarget(portName, EgRs485BaudRate, OtaChip.STM32F107, EgAddress, cancellationToken,
+            "请检查 EG 的 RS485 接线。", route: EgAddress);
 
-    public static F103DetectedDevice DiscoverEgViaHost(string portName, CancellationToken cancellationToken) =>
-        DiscoverTarget(portName, DefaultBaudRate, OtaChip.STM32F107, EgAddress, cancellationToken,
+    public static F103DetectedDevice DiscoverEgViaHost(string portName, CancellationToken cancellationToken,
+        int baudRate = DefaultBaudRate) =>
+        DiscoverTarget(portName, baudRate, OtaChip.STM32F107, EgAddress, cancellationToken,
             "请确认主控板已更新到支持 EG 转发的 Bootloader，并检查 EG 的 RS485 接线。", route: EgAddress);
 
     private static F103DetectedDevice DiscoverTarget(string portName, int baudRate, OtaChip chip,
-        RouteAddress target, CancellationToken cancellationToken, string timeoutHint, RouteAddress? route)
+        RouteAddress target, CancellationToken cancellationToken, string timeoutHint, RouteAddress? route,
+        bool detectEgFraming = false)
     {
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         wait.CancelAfter(BootloaderWaitMs);
@@ -78,9 +85,11 @@ public static class F103SerialProbe
         {
             return Exchange(portName, baudRate, port =>
             {
-                F103DetectedDevice device = DiscoverDevice(port, chip, wait.Token);
+                F103DetectedDevice device = detectEgFraming
+                    ? DiscoverEgFraming(port, wait.Token)
+                    : DiscoverDevice(port, chip, wait.Token);
                 ValidateUpgradeTarget(target.Board, target.Node, device.Board, device.NodeId);
-                return device;
+                return device with { UsesAddressedFrames = port.Address.HasValue };
             }, route);
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
@@ -93,18 +102,39 @@ public static class F103SerialProbe
     {
         while (true)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            F103DeviceIdentity? boot = ProbeBootIdentity(port, chip);
-            if (boot?.Board is BoardType board)
-                return new F103DetectedDevice(board, boot.NodeId, boot.Uid, InBootloader: true, BootInfo: boot.BootInfo);
-
-            cancellationToken.ThrowIfCancellationRequested();
-            F103AppIdentity? app = ProbeAppIdentity(port, chip);
-            if (app is not null)
-                return new F103DetectedDevice(app.Board, app.NodeId, app.Uid, InBootloader: false,
-                    AppVersion: app.AppVersion);
+            if (ProbeDevice(port, chip, cancellationToken) is F103DetectedDevice device)
+                return device;
             cancellationToken.WaitHandle.WaitOne(100);
         }
+    }
+
+    private static F103DetectedDevice DiscoverEgFraming(OtaSerialPort port, CancellationToken cancellationToken)
+    {
+        // Start with the existing RS232 or RS485 framing, then probe the other
+        // format at the same baud rate. Only identity queries are sent here.
+        port.Address = port.BaudRate == DefaultBaudRate ? null : EgAddress;
+        while (true)
+        {
+            F103DetectedDevice? device = ProbeDevice(port, OtaChip.STM32F107, cancellationToken);
+            if (device is not null)
+                return device;
+
+            port.Address = port.Address.HasValue ? null : EgAddress;
+            cancellationToken.WaitHandle.WaitOne(100);
+        }
+    }
+
+    private static F103DetectedDevice? ProbeDevice(SerialPort port, OtaChip chip, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        F103DeviceIdentity? boot = ProbeBootIdentity(port, chip);
+        if (boot?.Board is BoardType board)
+            return new F103DetectedDevice(board, boot.NodeId, boot.Uid, InBootloader: true, BootInfo: boot.BootInfo);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        F103AppIdentity? app = ProbeAppIdentity(port, chip);
+        return app is null ? null : new F103DetectedDevice(app.Board, app.NodeId, app.Uid, InBootloader: false,
+            AppVersion: app.AppVersion);
     }
 
     public static F103DeviceIdentity CaptureBootloader(string portName, BoardType expectedBoard, ushort expectedNode,
@@ -171,31 +201,35 @@ public static class F103SerialProbe
             appAcknowledged: appAcknowledged, baudRate: baudRate);
 
     public static F103ImageCheckResult UpgradePumpViaHost(string portName, string path, Action<uint, uint> progress,
-        CancellationToken cancellationToken, string? expectedUid = null, Action? appAcknowledged = null) =>
+        CancellationToken cancellationToken, string? expectedUid = null, Action? appAcknowledged = null,
+        int baudRate = DefaultBaudRate) =>
         WriteImage(portName, PumpAddress.Board, path, progress, cancellationToken,
             waitForBootloader: true, runAfterWrite: true, expectedNode: PumpAddress.Node,
-            expectedUid: expectedUid, appAcknowledged: appAcknowledged, route: PumpAddress);
+            expectedUid: expectedUid, appAcknowledged: appAcknowledged, baudRate: baudRate, route: PumpAddress);
 
     public static F103ImageCheckResult UpgradeEgDirect(string portName, string path, int baudRate,
         Action<uint, uint> progress, CancellationToken cancellationToken,
-        string? expectedUid = null, Action? appAcknowledged = null) =>
-        UpgradeEg(portName, path, baudRate, EgDirectRoute(baudRate), progress, cancellationToken, expectedUid, appAcknowledged);
+        string? expectedUid = null, Action? appAcknowledged = null, bool? usesAddressedFrames = null)
+    {
+        if (usesAddressedFrames is null)
+        {
+            F103DetectedDevice device = DiscoverEgDirect(portName, baudRate, cancellationToken);
+            ValidateExpectedUid(expectedUid, device.Uid);
+            expectedUid = device.Uid;
+            usesAddressedFrames = device.UsesAddressedFrames;
+        }
+        return UpgradeEg(portName, path, baudRate, usesAddressedFrames.Value ? EgAddress : null,
+            progress, cancellationToken, expectedUid, appAcknowledged);
+    }
 
     public static F103ImageCheckResult UpgradeEgRs485(string portName, string path, Action<uint, uint> progress,
         CancellationToken cancellationToken, string? expectedUid = null, Action? appAcknowledged = null) =>
-        UpgradeEgDirect(portName, path, EgRs485BaudRate, progress, cancellationToken, expectedUid, appAcknowledged);
+        UpgradeEg(portName, path, EgRs485BaudRate, EgAddress, progress, cancellationToken, expectedUid, appAcknowledged);
 
     public static F103ImageCheckResult UpgradeEgViaHost(string portName, string path, Action<uint, uint> progress,
-        CancellationToken cancellationToken, string? expectedUid = null, Action? appAcknowledged = null) =>
-        UpgradeEg(portName, path, DefaultBaudRate, EgAddress, progress, cancellationToken, expectedUid, appAcknowledged);
-
-    // EG USART1 uses raw OTA frames at 115200. USART3 uses addressed OTA frames at 9600.
-    private static RouteAddress? EgDirectRoute(int baudRate) => baudRate switch
-    {
-        DefaultBaudRate => null,
-        EgRs485BaudRate => EgAddress,
-        _ => throw new ArgumentOutOfRangeException(nameof(baudRate), baudRate, "EG 直连请选择 115200 或 9600。")
-    };
+        CancellationToken cancellationToken, string? expectedUid = null, Action? appAcknowledged = null,
+        int baudRate = DefaultBaudRate) =>
+        UpgradeEg(portName, path, baudRate, EgAddress, progress, cancellationToken, expectedUid, appAcknowledged);
 
     private static F103ImageCheckResult UpgradeEg(string portName, string path, int baudRate, RouteAddress? route,
         Action<uint, uint> progress, CancellationToken cancellationToken, string? expectedUid, Action? appAcknowledged) =>
@@ -579,25 +613,31 @@ public static class F103SerialProbe
     private static byte[] ExchangeFrame(SerialPort port, byte[] request, int replySize,
         bool allowNoReply = false, int timeoutMs = ReadTimeoutMs)
     {
-        var addressed = port as AddressedSerialPort;
-        byte[] outgoing = addressed is null ? request
-            : BootInfoFrame.CreateAddressedRequest(request, addressed.Address.Board, addressed.Address.Node);
+        RouteAddress? address = (port as OtaSerialPort)?.Address;
+        byte[] outgoing = address is RouteAddress target
+            ? BootInfoFrame.CreateAddressedRequest(request, target.Board, target.Node) : request;
+        int incomingSize = address.HasValue ? BootInfoFrame.AddressedReplyLimit : replySize;
+        if (port.BaudRate < DefaultBaudRate)
+        {
+            // A slow PC link adds time for both frames, including any routing envelope.
+            timeoutMs += (int)Math.Ceiling((outgoing.Length + incomingSize) * 10000.0 / port.BaudRate);
+        }
         port.Write(outgoing, 0, outgoing.Length);
 
         var deadline = Stopwatch.StartNew();
-        var frame = new byte[addressed is null ? replySize : BootInfoFrame.AddressedReplyLimit];
+        var frame = new byte[incomingSize];
         int received = 0;
         try
         {
-            ReadToSize(port, frame, addressed is null ? replySize : BootInfoFrame.AddressedHeaderSize,
+            ReadToSize(port, frame, address.HasValue ? BootInfoFrame.AddressedHeaderSize : replySize,
                 deadline, timeoutMs, ref received);
-            if (addressed is null)
+            if (address is not RouteAddress route)
                 return frame;
 
             int size = BootInfoFrame.ReadAddressedReplySize(frame);
             ReadToSize(port, frame, size, deadline, timeoutMs, ref received);
             byte[] inner = BootInfoFrame.ParseAddressedReply(frame.AsSpan(0, size), request[4], replySize,
-                addressed.Address.Board, addressed.Address.Node);
+                route.Board, route.Node);
             if (inner.Length == 0 && !allowNoReply)
                 throw new TimeoutException("RS485 目标应答超时。");
             return inner;
@@ -622,16 +662,15 @@ public static class F103SerialProbe
 
     private readonly record struct RouteAddress(BoardType Board, ushort Node);
 
-    private sealed class AddressedSerialPort(string portName, int baudRate, RouteAddress address) :
+    private sealed class OtaSerialPort(string portName, int baudRate, RouteAddress? address) :
         SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
     {
-        public RouteAddress Address { get; } = address;
+        public RouteAddress? Address { get; set; } = address;
     }
 
-    private static T Exchange<T>(string portName, int baudRate, Func<SerialPort, T> request, RouteAddress? route = null)
+    private static T Exchange<T>(string portName, int baudRate, Func<OtaSerialPort, T> request, RouteAddress? route = null)
     {
-        using SerialPort port = route is RouteAddress address ? new AddressedSerialPort(portName, baudRate, address) :
-            new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One);
+        using var port = new OtaSerialPort(portName, baudRate, route);
         port.Handshake = Handshake.None;
         port.ReadTimeout = ReadTimeoutMs;
         port.WriteTimeout = 1000;

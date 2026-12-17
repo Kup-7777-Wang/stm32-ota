@@ -294,15 +294,10 @@
                                     <TextBlock Text="本机串口" Style="{StaticResource Label}" />
                                     <ComboBox x:Name="PortPicker" SelectionChanged="OnSerialSelectionChanged" AutomationProperties.Name="本机串口" />
                                 </StackPanel>
-                                <StackPanel x:Name="BaudRatePanel" Width="86" Margin="12,0,0,0">
+                                <StackPanel Width="86" Margin="12,0,0,0">
                                     <TextBlock Text="波特率" Style="{StaticResource Label}" />
-                                    <Grid>
-                                        <ComboBox x:Name="BaudRatePicker" AutomationProperties.Name="波特率" />
-                                        <Border x:Name="FixedBaudRate" Visibility="Collapsed" Height="33" Padding="9,0"
-                                                BorderThickness="1" BorderBrush="{StaticResource Line}" Background="{StaticResource Soft}" CornerRadius="6">
-                                            <TextBlock x:Name="FixedBaudLabel" VerticalAlignment="Center" />
-                                        </Border>
-                                    </Grid>
+                                    <ComboBox x:Name="BaudRatePicker" AutomationProperties.Name="上位机串口波特率"
+                                              ToolTip="选择与设备上位机入口一致的波特率" />
                                 </StackPanel>
                                 <StackPanel Width="132" Margin="12,0,0,0">
                                     <TextBlock Text="连接状态" Style="{StaticResource Label}" />

@@ -39,8 +39,8 @@ public partial class MainWindow : Window
         InitializeComponent();
         InitializeWorkbench();
         PlanGrid.ItemsSource = _rows;
-        BaudRatePicker.ItemsSource = new[] { F103SerialProbe.DefaultBaudRate, F103SerialProbe.PumpRs485BaudRate };
-        BaudRatePicker.SelectedIndex = 0;
+        BaudRatePicker.ItemsSource = new[] { 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600 };
+        BaudRatePicker.SelectedItem = F103SerialProbe.DefaultBaudRate;
         BaudRatePicker.SelectionChanged += OnSerialSelectionChanged;
         ProfilePicker.ItemsSource = ProductTopologyChoices;
         ProfilePicker.SelectedIndex = 0;
@@ -63,11 +63,9 @@ public partial class MainWindow : Window
         bool canUpgradeSerial = isF103 || IsF107Host || IsEgDirect;
         SerialPortPanel.Visibility = usesSerial ? Visibility.Visible : Visibility.Collapsed;
         F103ProbePanel.Visibility = canUpgradeSerial ? Visibility.Visible : Visibility.Collapsed;
-        BaudRatePanel.Visibility = F103ProbePanel.Visibility;
-        bool fixedBaud = IsF107Host;
-        BaudRatePicker.Visibility = fixedBaud ? Visibility.Collapsed : Visibility.Visible;
-        FixedBaudRate.Visibility = fixedBaud ? Visibility.Visible : Visibility.Collapsed;
-        FixedBaudLabel.Text = F103SerialProbe.DefaultBaudRate.ToString();
+        BaudRatePicker.ToolTip = IsF107Host
+            ? "此处设置主控板的 PC 入口。主控板到下游的 RS485 由固件配置。"
+            : "选择与直连设备一致的波特率";
         FirmwareColumn.Visibility = F103ProbePanel.Visibility;
         VersionColumn.Visibility = FirmwareColumn.Visibility;
         AutoDetectCheck.Visibility = FirmwareColumn.Visibility;
@@ -122,8 +120,6 @@ public partial class MainWindow : Window
         {
             if (PortPicker.SelectedItem is not string port)
                 return null;
-            if (IsF107Host)
-                return new SerialConnection(port, F103SerialProbe.DefaultBaudRate);
             return BaudRatePicker.SelectedItem is int rate ? new SerialConnection(port, rate) : null;
         }
     }
@@ -410,8 +406,8 @@ public partial class MainWindow : Window
         RunSerialAction($"正在锁定主控板 Bootloader 并识别{AddressedName(SelectedUpgradeRow)}…", (connection, token, _, _) =>
         {
             F103DetectedDevice device = module.Board == BoardType.Ic1000Generator
-                ? F103SerialProbe.DiscoverEgViaHost(connection.Port, token)
-                : F103SerialProbe.DiscoverPumpViaHost(connection.Port, token);
+                ? F103SerialProbe.DiscoverEgViaHost(connection.Port, token, connection.BaudRate)
+                : F103SerialProbe.DiscoverPumpViaHost(connection.Port, token, connection.BaudRate);
             string mode = device.InBootloader ? $"Bootloader {device.BootInfo?.BootloaderVersion}" : $"APP {device.AppVersion}";
             return new SerialOutcome(
                 $"已识别{device.Board.GetDisplayName()} · 底板 {(ushort)device.Board} · 节点 {device.NodeId} · {mode}\nUID {device.Uid}",
@@ -576,7 +572,7 @@ public partial class MainWindow : Window
         {
             F103ImageCheckResult result = egDirect
                 ? F103SerialProbe.UpgradeEgDirect(connection.Port, path, connection.BaudRate,
-                    progress, token, device.Uid, acknowledged)
+                    progress, token, device.Uid, acknowledged, usesAddressedFrames: device.UsesAddressedFrames)
                 : F103SerialProbe.UpgradeImage(connection.Port, module.Board, path, runAfterWrite,
                     progress, token, module.Address, device.Uid, acknowledged, connection.BaudRate);
             string next = result.AppLaunch?.Summary ?? "可点击「启动 APP」。";

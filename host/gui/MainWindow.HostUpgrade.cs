@@ -78,7 +78,7 @@ public partial class MainWindow
         BeginOperation(cancellation, canCancel: true);
         HandshakeStatusText = "一键升级中，串口由当前操作使用。";
         string order = string.Join(" → ", items.Select(item => item.Name));
-        ProbeStatusText = $"正在预检固件 · {order}";
+        ProbeStatusText = $"正在预检固件 · {order} · {connection.Port} · {connection.BaudRate} / 8N1";
         AddLog(ProbeStatusText);
         ResetUpgradeSummary();
         RunProgress.Maximum = 100;
@@ -231,9 +231,9 @@ public partial class MainWindow
                 return item.Module.Board switch
                 {
                     BoardType.Ic1000Generator => F103SerialProbe.UpgradeEgViaHost(
-                        connection.Port, item.Path, ReportProgress, token, uid, AppAcknowledged),
+                        connection.Port, item.Path, ReportProgress, token, uid, AppAcknowledged, connection.BaudRate),
                     BoardType.Ic1000HighPressurePump => F103SerialProbe.UpgradePumpViaHost(
-                        connection.Port, item.Path, ReportProgress, token, uid, AppAcknowledged),
+                        connection.Port, item.Path, ReportProgress, token, uid, AppAcknowledged, connection.BaudRate),
                     _ => F103SerialProbe.UpgradeImage(connection.Port, item.Module.Board, item.Path, true,
                         ReportProgress, token, item.Module.Address, uid, AppAcknowledged, connection.BaudRate)
                 };
