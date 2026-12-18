@@ -75,6 +75,34 @@ public static class F103SerialProbe
         DiscoverTarget(portName, baudRate, OtaChip.STM32F107, EgAddress, cancellationToken,
             "请确认主控板已更新到支持 EG 转发的 Bootloader，并检查 EG 的 RS485 接线。", route: EgAddress);
 
+    public static F103AppIdentity ReadDownstreamApp(string portName, BoardType board,
+        CancellationToken cancellationToken, int baudRate = DefaultBaudRate)
+    {
+        RouteAddress target = board switch
+        {
+            BoardType.Ic1000HighPressurePump => PumpAddress,
+            BoardType.Ic1000Generator => EgAddress,
+            _ => throw new ArgumentOutOfRangeException(nameof(board), board, "请选择主控板下游的高压泵或 EG。")
+        };
+        cancellationToken.ThrowIfCancellationRequested();
+        return Exchange(portName, baudRate, port =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            byte sequence = (byte)Random.Shared.Next(256);
+            byte[] reply = ExchangeFrame(port, BootInfoFrame.CreateAppIdentityRequest(sequence),
+                BootInfoFrame.AppIdentityReplySize, allowNoReply: true);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (reply.Length == 0)
+            {
+                throw new IOException("未收到下游 APP 应答。请检查主控板的 OTA 转发、RS485 链路和目标板的 APP 协议。");
+            }
+
+            F103AppIdentity app = BootInfoFrame.ParseAppIdentityReply(reply, sequence, ChipForBoard(board));
+            ValidateUpgradeTarget(target.Board, target.Node, app.Board, app.NodeId);
+            return app;
+        }, route: target);
+    }
+
     private static F103DetectedDevice DiscoverTarget(string portName, int baudRate, OtaChip chip,
         RouteAddress target, CancellationToken cancellationToken, string timeoutHint, RouteAddress? route,
         bool detectEgFraming = false)

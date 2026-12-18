@@ -280,8 +280,13 @@ public partial class MainWindow : Window
         StartHostAppButton.Visibility = IsF107Host ? Visibility.Visible : Visibility.Collapsed;
         StartHostAppButton.IsEnabled = available && IsF107Host && DirectModule is { Board: BoardType.Ic1000Host } &&
             _device is { Board: BoardType.Ic1000Host, InBootloader: true };
+        ReadDownstreamVersionsButton.Visibility = AppVersionColumn.Visibility =
+            IsF107Host ? Visibility.Visible : Visibility.Collapsed;
+        ReadDownstreamVersionsButton.IsEnabled = available && IsF107Host && _device is { Board: BoardType.Ic1000Host };
         ProbeButton.IsEnabled = available;
-        ProbeButton.Content = oneClickOnly ? AddressedName(row) == "EG" ? "识别 EG" : "识别泵板" : "识别仪器";
+        ProbeButton.Content = IsDownstream(row) && _device is { InBootloader: false }
+            ? $"读取{AddressedName(row)} APP 版本"
+            : oneClickOnly ? AddressedName(row) == "EG" ? "识别 EG" : "识别泵板" : "识别仪器";
         AdvancedButton.IsEnabled = available;
         FirmwareFolderButton.IsEnabled = available && _instrument is not null;
         SelectImageButton.IsEnabled = available && row is not null;
@@ -356,6 +361,8 @@ public partial class MainWindow : Window
         {
             UpdateReportedBootVersion(device.NodeId, info);
         }
+        if (device is not null)
+            UpdateReportedAppVersion(device.Board, device.AppVersion);
         NodeCount.Text = $"{_rows.Count} 个模块";
         RefreshFirmwareSummary();
         RefreshActiveDevice();
@@ -394,7 +401,9 @@ public partial class MainWindow : Window
         PlanRow? row = SelectedUpgradeRow;
         if (IsDownstream(row) && row?.Module is InstrumentModule module)
         {
-            _ = IdentifyThroughHost(module);
+            _ = _device is { InBootloader: false }
+                ? ReadDownstreamVersions([module])
+                : IdentifyThroughHost(module);
             return;
         }
         CancelAutomaticHandshake();
@@ -750,7 +759,10 @@ public partial class MainWindow : Window
             else if (viaHost && rowIndex >= 0 && row?.Module is InstrumentModule failedModule)
             {
                 _downstream.Remove(failedModule.Board);
-                ReplaceRow(rowIndex, _rows[rowIndex] with { Status = "离线", Message = error.Message, VersionLabel = "—" });
+                ReplaceRow(rowIndex, _rows[rowIndex] with
+                {
+                    Status = "离线", Message = error.Message, VersionLabel = "—", AppVersionLabel = "—"
+                });
                 RefreshActiveDevice();
             }
             if (isUpgrade || validatesImage)
@@ -793,6 +805,7 @@ public partial class MainWindow : Window
             _device = device;
             _appStartAcknowledged = appStartAcknowledged;
         }
+        UpdateReportedAppVersion(device.Board, device.AppVersion);
         RefreshActiveDevice();
     }
 
@@ -803,9 +816,14 @@ public partial class MainWindow : Window
         else if (outcome.Launch?.Status == F103AppStatus.IdentityMismatch && (viaHost || IsEgDirect || IsF107Host))
         {
             if (viaHost && row?.Module is InstrumentModule module)
+            {
                 _downstream.Remove(module.Board);
+                UpdateReportedAppVersion(module.Board, null);
+            }
             else
             {
+                if (_device is F103DetectedDevice previous)
+                    UpdateReportedAppVersion(previous.Board, null);
                 _device = null;
                 _appStartAcknowledged = false;
             }
@@ -867,6 +885,7 @@ public partial class MainWindow : Window
         _cancellation = cancellation;
         RunButton.IsEnabled = ProfilePicker.IsEnabled = SerialPortPanel.IsEnabled = F103ProbePanel.IsEnabled = false;
         StartHostAppButton.IsEnabled = false;
+        ReadDownstreamVersionsButton.IsEnabled = false;
         AutoDetectCheck.IsEnabled = false;
         PlanGrid.IsEnabled = false;
         CancelButton.IsEnabled = canCancel;
@@ -1086,7 +1105,7 @@ public partial class MainWindow : Window
 
     private sealed record PlanRow(int Number, string Route, string Chip, string Link, string Status, string Message,
         InstrumentModule? Module = null, string? ImagePath = null, string VersionLabel = "—", int Percent = 0,
-        Version? TargetVersion = null)
+        Version? TargetVersion = null, string AppVersionLabel = "—")
     {
         public string ProgressLabel => $"{Percent}%";
         public bool CanSelectFirmware => Module is not null;

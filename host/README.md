@@ -75,6 +75,8 @@ dotnet run --project cli -c Release -- upgrade-eg-rs485 COM5 '..\firmware\app\F1
 
 完成下游模块升级后，点击串口栏的「启动主控板 APP」，即可让主控板启动已写入的 APP。界面会查询并显示主控板的启动结果。
 
+主控板 APP 运行时，按 APP 自己的 PC 串口波特率连接，点击模块表上方的「读取下游 APP 版本」。上位机经主控板分别向 EG 和高压泵发送寻址 `APP_IDENTIFY`，在表里显示实际运行版本。主控板 APP 需要支持 `0x18` 转发，目标板 APP 需要支持寻址身份查询。旧主控板业务 APP 若只接入本板 OTA 解析，需另外接入 `firmware/app/F107_IC1000_Main_App/Core/Src/ic1000_main_ota.c` 所示的网关转发逻辑。
+
 也可在 `host` 目录用 CLI 联调。将 `COM3` 换成主控板的实际端口，并使用泵板 Keil 工程生成的 BIN。
 
 ```powershell

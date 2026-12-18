@@ -394,6 +394,9 @@
                             </Grid.RowDefinitions>
                             <DockPanel Margin="1,0,1,9">
                                 <TextBlock x:Name="NodeCount" DockPanel.Dock="Right" Foreground="{StaticResource Muted}" VerticalAlignment="Center" />
+                                <Button x:Name="ReadDownstreamVersionsButton" DockPanel.Dock="Right"
+                                        Content="读取下游 APP 版本" Click="OnReadDownstreamVersions"
+                                        Style="{StaticResource Small}" Margin="0,0,12,0" Visibility="Collapsed" IsEnabled="False" />
                                 <TextBlock x:Name="PlanTitle" Text="仪器模块与固件" Style="{StaticResource Heading}" FontSize="21" />
                             </DockPanel>
                             <Border Grid.Row="1" Background="{StaticResource Soft}" BorderBrush="{StaticResource Line}"
@@ -522,6 +525,8 @@
                                         </DataGridTemplateColumn>
                                         <DataGridTextColumn x:Name="VersionColumn" Header="Bootloader" Binding="{Binding VersionLabel}" Width="9*" MinWidth="85"
                                                             Visibility="Collapsed" />
+                                        <DataGridTextColumn x:Name="AppVersionColumn" Header="APP 版本" Binding="{Binding AppVersionLabel}"
+                                                            Width="8*" MinWidth="74" Visibility="Collapsed" />
                                         <DataGridTemplateColumn Header="状态" Width="9*" MinWidth="72">
                                             <DataGridTemplateColumn.CellTemplate>
                                                 <DataTemplate>
