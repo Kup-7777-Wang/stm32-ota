@@ -47,10 +47,12 @@ EG 工程路径保留了历史名称 `F103_IC1000_EG_App`，当前实际芯片�
 | 高压泵 USART1，RS485 | 9600 / 8N1 | 经主控板透传使用 `OTA_APP_POLL_ADDRESSED`。需要兼容现有 RS485 直连原始帧时，可在该接口同时开启 `OTA_APP_POLL_RAW` |
 | EG USART1，RS232 | 115200 / 8N1 | `OTA_APP_POLL_RAW` |
 | EG USART3，RS485 | 9600 / 8N1 | `OTA_APP_POLL_ADDRESSED` |
-| 主控板 USART1，PC 串口 | 115200 / 8N1 | `OTA_APP_POLL_RAW` |
-| 主控板 USART3，下游 RS485 | 9600 / 8N1 | 由网关转发层处理。当前上位机会先让主控板进入 Bootloader，再由 Bootloader 转发 |
+| 主控板 USART1，PC 串口 | 仓库示例 APP 为 115200 / 8N1，以实际烧录的 APP 配置为准 | 本板识别用 `OTA_APP_POLL_RAW`，读取下游版本时再开启 `OTA_APP_POLL_GATEWAY_READ` |
+| 主控板 USART3，下游 RS485 | 9600 / 8N1 | 由网关转发层处理。APP 可转发版本查询，升级固件时由 Bootloader 转发 |
 
-主控板透传 EG 需要 Bootloader 0.9.3 或更新版本。当前上位机的一键升级按已选固件执行 EG → 高压泵 → 主控板。只选下游板时，可以用「启动主控板 APP」结束主控板的 Bootloader 会话。业务运行时也要转发下游 OTA 的项目，可参考 `firmware/app/F107_IC1000_Main_App/Core/Src/ic1000_main_ota.c` 中的网关转发层。
+主控板透传 EG 需要 Bootloader 0.9.3 或更新版本。当前上位机的一键升级按已选固件执行 EG → 高压泵 → 主控板。只选下游板时，可以用「启动主控板 APP」结束主控板的 Bootloader 会话。
+
+如果要在主控板 APP 运行时读取下游版本，除本板 OTA 接入外，还要实现 PC 口的 `OTA_APP_POLL_FORWARD` 分支。按 [主控板转发示例](README.md#主控板-app-读取下游版本) 接入现有 USART3 总线事务。将原始寻址请求发到下游，把匹配的 `0x98` 应答回送 PC。只接入本节的本板轮询示例时，主控板本身会回答版本查询，下游版本查询需要这个转发分支。
 
 ## 4. 接入示例
 
@@ -144,6 +146,7 @@ void App_PollSerial(void *port, uint8_t ota_formats)
 | `0x16 APP_IDENTIFY` | 应答 `0x96`，包含 APP 版本、运行模式、底板、节点和 UID |
 | `0x17 ENTER_BOOTLOADER` | 请求包含底板 u16、节点 u16、UID 12 B。应答 `0x97`，状态 0 表示接受，1 表示身份不匹配，2 表示业务忙。只有状态 0 且回包发完后才复位 |
 | 合法寻址帧发给同一总线上的其他板 | 返回 `OTA_APP_POLL_CONSUMED`、原帧字节数和零应答长度，保持总线安静 |
+| 主控板 PC 口开启转发标志后收到下游版本查询 | 返回 `OTA_APP_POLL_FORWARD`，由主控板应用通过 USART3 完成转发 |
 | 非 OTA、CRC 错误或已超时的残缺候选 | 返回 `OTA_APP_POLL_NOT_OTA`，读位置由业务解析处理 |
 | 有效前缀但还没收完整 | 返回 `OTA_APP_POLL_WAIT`，保持读位置 |
 

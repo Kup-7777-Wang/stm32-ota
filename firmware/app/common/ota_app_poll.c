@@ -5,6 +5,7 @@
 #define ENTER_PAYLOAD_SIZE 16U
 #define ROUTE_ADDRESS_SIZE 4U
 #define HEX_BYTES_PER_BYTE 2U
+#define ROUTE_IDENTIFY_PAYLOAD_SIZE (ROUTE_ADDRESS_SIZE + HEX_BYTES_PER_BYTE * OTA_ROUTE_OVERHEAD)
 
 static uint16_t read_le16(const uint8_t *bytes)
 {
@@ -57,7 +58,7 @@ OtaAppPollStatus OtaApp_PollBuffer(const OtaApp *app, const uint8_t *buffer, siz
         return incomplete;
     }
     addressed = buffer[3] == OTA_ROUTE_REQUEST;
-    if (addressed && (accepted_formats & OTA_APP_POLL_ADDRESSED) == 0U) {
+    if (addressed && (accepted_formats & (OTA_APP_POLL_ADDRESSED | OTA_APP_POLL_GATEWAY_READ)) == 0U) {
         return OTA_APP_POLL_NOT_OTA;
     }
     if (!addressed && ((accepted_formats & OTA_APP_POLL_RAW) == 0U ||
@@ -70,9 +71,9 @@ OtaAppPollStatus OtaApp_PollBuffer(const OtaApp *app, const uint8_t *buffer, siz
 
     payload_size = read_le16(buffer + 5U);
     if (addressed) {
-        const uint16_t identify_size = ROUTE_ADDRESS_SIZE + HEX_BYTES_PER_BYTE * OTA_ROUTE_OVERHEAD;
-        const uint16_t enter_size = identify_size + HEX_BYTES_PER_BYTE * ENTER_PAYLOAD_SIZE;
-        if (payload_size != identify_size && payload_size != enter_size) {
+        const uint16_t enter_size = ROUTE_IDENTIFY_PAYLOAD_SIZE + HEX_BYTES_PER_BYTE * ENTER_PAYLOAD_SIZE;
+        if (payload_size != ROUTE_IDENTIFY_PAYLOAD_SIZE &&
+            ((accepted_formats & OTA_APP_POLL_ADDRESSED) == 0U || payload_size != enter_size)) {
             return OTA_APP_POLL_NOT_OTA;
         }
     } else if (!accepts_app_command(buffer[3], payload_size)) {
@@ -85,6 +86,21 @@ OtaAppPollStatus OtaApp_PollBuffer(const OtaApp *app, const uint8_t *buffer, siz
 
     if (addressed) {
         uint8_t inner[OTA_APP_MAX_REQUEST_SIZE];
+        OtaRouteAddress target;
+
+        if ((accepted_formats & OTA_APP_POLL_GATEWAY_READ) != 0U &&
+            payload_size == ROUTE_IDENTIFY_PAYLOAD_SIZE &&
+            OtaRoute_UnwrapIc1000Request(buffer, frame_size, &target, inner, sizeof(inner)) == OTA_ROUTE_OVERHEAD &&
+            inner[3] == APP_IDENTIFY) {
+            result->consumed = frame_size;
+            result->forward_target = target;
+            result->forward_sequence = buffer[4];
+            return OTA_APP_POLL_FORWARD;
+        }
+        if ((accepted_formats & OTA_APP_POLL_ADDRESSED) == 0U) {
+            return OTA_APP_POLL_NOT_OTA;
+        }
+
         uint16_t board = read_le16(buffer + OTA_ROUTE_HEADER_SIZE);
         uint16_t node = read_le16(buffer + OTA_ROUTE_HEADER_SIZE + 2U);
         uint16_t size = OtaRoute_UnwrapRequest(buffer, frame_size, board, node, inner, sizeof(inner));

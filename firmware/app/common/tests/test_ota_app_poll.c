@@ -65,6 +65,7 @@ static size_t wrap(uint8_t *frame, uint8_t board, uint8_t node, const uint8_t *i
 int OtaApp_RunPollTests(void)
 {
     OtaApp app;
+    OtaAppIdentity gateway = identity;
     OtaAppReply legacy_reply;
     OtaAppPollResult result;
     Readiness ready = {false, 0U};
@@ -152,6 +153,48 @@ int OtaApp_RunPollTests(void)
     if (OtaApp_PollBuffer(&app, wrapped, size, OTA_APP_POLL_ADDRESSED, false, &result) != OTA_APP_POLL_NOT_OTA ||
         result.consumed != 0U) {
         return 14;
+    }
+
+    /* The legacy main-board APP must forward these instead of answering locally. */
+    gateway.chip = 0x0107U;
+    gateway.instrument = 0x0003U;
+    gateway.role = 4U;
+    gateway.node = 107U;
+    gateway.board = 9U;
+    OtaApp_Init(&app, &gateway, can_enter, &ready);
+    size = wrap(wrapped, 11U, 108U, identify, sizeof(identify));
+    if (OtaApp_PollBuffer(&app, wrapped, size - 1U, OTA_APP_POLL_RAW | OTA_APP_POLL_GATEWAY_READ, false, &result) != OTA_APP_POLL_WAIT ||
+        result.consumed != 0U) {
+        return 15;
+    }
+    if (OtaApp_PollBuffer(&app, wrapped, size, OTA_APP_POLL_RAW | OTA_APP_POLL_GATEWAY_READ, false, &result) != OTA_APP_POLL_FORWARD ||
+        result.consumed != size || result.reply_length != 0U || result.reset_after_tx ||
+        result.forward_target.board != 11U || result.forward_target.node != 108U || result.forward_sequence != 0x42U) {
+        return 16;
+    }
+    size = wrap(wrapped, 16U, 103U, identify, sizeof(identify));
+    if (OtaApp_PollBuffer(&app, wrapped, size, OTA_APP_POLL_GATEWAY_READ, false, &result) != OTA_APP_POLL_FORWARD ||
+        result.forward_target.board != 16U || result.forward_target.node != 103U) {
+        return 17;
+    }
+    wrapped[size - 1U] ^= 1U;
+    if (OtaApp_PollBuffer(&app, wrapped, size, OTA_APP_POLL_GATEWAY_READ, false, &result) != OTA_APP_POLL_NOT_OTA ||
+        result.consumed != 0U) {
+        return 18;
+    }
+    size = wrap(wrapped, 9U, 107U, identify, sizeof(identify));
+    if (OtaApp_PollBuffer(&app, wrapped, size, OTA_APP_POLL_GATEWAY_READ, false, &result) != OTA_APP_POLL_NOT_OTA ||
+        result.consumed != 0U) {
+        return 19;
+    }
+    size = wrap(wrapped, 16U, 103U, enter, sizeof(enter));
+    if (OtaApp_PollBuffer(&app, wrapped, size, OTA_APP_POLL_GATEWAY_READ, false, &result) != OTA_APP_POLL_NOT_OTA ||
+        ready.calls != 3U || result.reset_after_tx) {
+        return 20;
+    }
+    if (OtaApp_PollBuffer(&app, identify, sizeof(identify), OTA_APP_POLL_RAW | OTA_APP_POLL_GATEWAY_READ, false, &result) != OTA_APP_POLL_CONSUMED ||
+        result.reply[3] != 0x96U || result.reply[33] != 9U || result.reset_after_tx) {
+        return 21;
     }
     return 0;
 }
