@@ -10,6 +10,8 @@
 
 `-Version` 默认是 `1.0.1`，同时用于上位机程序集和安装包。若编译器装在自定义位置，附加 `-IsccPath 'C:\Tools\Inno Setup 7\ISCC.exe'`。每次构建生成独立目录 `host\artifacts\installer\<版本>\<构建编号>\`，包含 `publish\` 和 `STM32-OTA-Setup.exe`，整个 `host\artifacts\` 由 Git 忽略。
 
+发版验收后，将本次生成的 `STM32-OTA-Setup.exe` 复制到 `host/download/`，替换同名文件并提交。仓库首页通过这个固定路径提供单文件下载。
+
 安装包内含 .NET 10 Windows x64 运行时，按当前 Windows 用户安装，默认目录为 `%LOCALAPPDATA%\Programs\STM32 OTA`。开始菜单包含上位机和卸载入口，桌面快捷方式可选。固件 BIN 单独发布，由用户在界面选择，串口使用目标机现有的 USB 转串口驱动。
 
 ## 发版验收
