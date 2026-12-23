@@ -279,49 +279,93 @@
                             <TextBlock Text="STM32 设备固件在线升级" Foreground="{StaticResource Muted}" />
                         </StackPanel>
                     </DockPanel>
-                    <Border Grid.Row="1" x:Name="ConnectionCard" Style="{StaticResource Card}" Padding="13,11">
-                        <WrapPanel SizeChanged="OnConnectionSizeChanged">
-                            <StackPanel Width="184" Margin="0,0,14,3">
-                                <TextBlock Text="产品拓扑" Style="{StaticResource Label}" />
-                                <ComboBox x:Name="ProfilePicker" SelectionChanged="OnProfileChanged" AutomationProperties.Name="产品拓扑" />
+                    <Grid Grid.Row="1" SizeChanged="OnConnectionCardsSizeChanged">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="74*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="26*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Border x:Name="ConnectionCard" Style="{StaticResource Card}" Padding="12,9">
+                            <StackPanel>
+                                <TextBlock Text="产品拓扑与连接" Style="{StaticResource Heading}" Margin="0,0,0,4" />
+                                <WrapPanel>
+                                    <StackPanel Width="147" Margin="0,0,6,4">
+                                        <TextBlock Text="产品拓扑" Style="{StaticResource Label}" />
+                                        <ComboBox x:Name="ProfilePicker" SelectionChanged="OnProfileChanged" AutomationProperties.Name="产品拓扑" />
+                                    </StackPanel>
+                                    <StackPanel Width="108" Margin="0,0,6,4">
+                                        <TextBlock Text="上位机入口" Style="{StaticResource Label}" />
+                                        <TextBlock x:Name="EntryLabel" Height="33" Padding="0,7,0,0" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <StackPanel x:Name="SerialPortPanel" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,6,4">
+                                        <StackPanel Width="80">
+                                            <TextBlock Text="本机串口" Style="{StaticResource Label}" />
+                                            <ComboBox x:Name="PortPicker" SelectionChanged="OnSerialSelectionChanged" AutomationProperties.Name="本机串口" />
+                                        </StackPanel>
+                                        <StackPanel Width="73" Margin="6,0,0,0">
+                                            <TextBlock Text="波特率" Style="{StaticResource Label}" />
+                                            <ComboBox x:Name="BaudRatePicker" AutomationProperties.Name="上位机串口波特率"
+                                                      ToolTip="选择与设备上位机入口一致的波特率" />
+                                        </StackPanel>
+                                        <StackPanel Width="98" Margin="6,0,0,0">
+                                            <TextBlock Text="连接状态" Style="{StaticResource Label}" />
+                                            <Border x:Name="ConnectionBadge" Background="{StaticResource Soft}" Height="33" Padding="8,0" CornerRadius="6">
+                                                <TextBlock x:Name="PortStatus" Foreground="{StaticResource Muted}" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                                            </Border>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,0,0,4">
+                                        <CheckBox x:Name="AutoDetectCheck" Content="自动识别" Style="{StaticResource Switch}" IsChecked="True" Margin="0,0,8,0" />
+                                        <Button Content="刷新串口" Click="OnRefreshPorts" Style="{StaticResource Small}" Height="33" Margin="0,0,6,0"
+                                                Visibility="{Binding Visibility, ElementName=SerialPortPanel}"
+                                                IsEnabled="{Binding IsEnabled, ElementName=SerialPortPanel}" />
+                                        <Button x:Name="StartHostAppButton" Content="启动主控板 APP" Click="OnStartApp" Style="{StaticResource Small}" Height="33"
+                                                Visibility="Collapsed" IsEnabled="False" Margin="0,0,6,0"
+                                                ToolTip="识别到主控板处于 Bootloader 后，可启动已写入的 APP。"
+                                                ToolTipService.ShowOnDisabled="True" />
+                                        <Button x:Name="CancelButton" Content="取消" Click="OnCancel" Style="{StaticResource Small}" Height="33" IsEnabled="False" />
+                                    </StackPanel>
+                                </WrapPanel>
                             </StackPanel>
-                            <StackPanel Width="146" Margin="0,0,14,3">
-                                <TextBlock Text="上位机入口" Style="{StaticResource Label}" />
-                                <TextBlock x:Name="EntryLabel" Height="33" Padding="0,7,0,0" FontWeight="SemiBold"
-                                           TextTrimming="CharacterEllipsis" />
+                        </Border>
+                        <Border x:Name="DeviceCard" Grid.Column="2" Style="{StaticResource Card}" Padding="12,9">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,4">
+                                    <TextBlock DockPanel.Dock="Left" Text="设备信息" Style="{StaticResource Heading}" Margin="0,0,8,0" />
+                                    <TextBlock x:Name="InstrumentTitle" Text="未识别仪器" FontWeight="SemiBold" FontSize="15"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                                </DockPanel>
+                                <TextBlock x:Name="InstrumentDetails" Foreground="{StaticResource Muted}" Margin="0,0,0,4"
+                                           TextWrapping="Wrap" FontSize="12" />
+                                <ItemsControl x:Name="DeviceDetails">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border CornerRadius="4" Background="#F4F7FC" Margin="0,0,5,3">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="78" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                    <Border Background="#EAF0F8" Padding="6,3" CornerRadius="4,0,0,4">
+                                                        <TextBlock Text="{Binding Label}" FontSize="12" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" />
+                                                    </Border>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Value}" Padding="6,3" FontSize="12"
+                                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Value}" AutomationProperties.Name="{Binding Value}" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                             </StackPanel>
-                            <StackPanel x:Name="SerialPortPanel" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,14,3">
-                                <StackPanel Width="102">
-                                    <TextBlock Text="本机串口" Style="{StaticResource Label}" />
-                                    <ComboBox x:Name="PortPicker" SelectionChanged="OnSerialSelectionChanged" AutomationProperties.Name="本机串口" />
-                                </StackPanel>
-                                <StackPanel Width="86" Margin="12,0,0,0">
-                                    <TextBlock Text="波特率" Style="{StaticResource Label}" />
-                                    <ComboBox x:Name="BaudRatePicker" AutomationProperties.Name="上位机串口波特率"
-                                              ToolTip="选择与设备上位机入口一致的波特率" />
-                                </StackPanel>
-                                <StackPanel Width="132" Margin="12,0,0,0">
-                                    <TextBlock Text="连接状态" Style="{StaticResource Label}" />
-                                    <Border x:Name="ConnectionBadge" Background="{StaticResource Soft}" Height="33" Padding="8,0" CornerRadius="6">
-                                        <TextBlock x:Name="PortStatus" Foreground="{StaticResource Muted}" VerticalAlignment="Center"
-                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
-                                    </Border>
-                                </StackPanel>
-                            </StackPanel>
-                            <StackPanel x:Name="ConnectionActions" Orientation="Horizontal" Margin="0,20,0,3">
-                                <CheckBox x:Name="AutoDetectCheck" Content="自动识别" Style="{StaticResource Switch}" IsChecked="True" Margin="0,0,12,0" />
-                                <Button Content="刷新串口" Click="OnRefreshPorts" Margin="0,0,12,0"
-                                        Visibility="{Binding Visibility, ElementName=SerialPortPanel}"
-                                        IsEnabled="{Binding IsEnabled, ElementName=SerialPortPanel}" />
-                                <Button x:Name="StartHostAppButton" Content="启动主控板 APP" Click="OnStartApp"
-                                        Visibility="Collapsed" IsEnabled="False" Margin="0,0,7,0"
-                                        ToolTip="识别到主控板处于 Bootloader 后，可启动已写入的 APP。"
-                                        ToolTipService.ShowOnDisabled="True" />
-                                <Button x:Name="RunButton" Content="开始模拟" Click="OnRun" Margin="0,0,7,0" />
-                                <Button x:Name="CancelButton" Content="取消" Click="OnCancel" IsEnabled="False" />
-                            </StackPanel>
-                        </WrapPanel>
-                    </Border>
+                        </Border>
+                    </Grid>
                     <Border Grid.Row="2" x:Name="WorkflowCard" Style="{StaticResource Card}" Padding="12,11"
                             Visibility="{Binding Visibility, ElementName=F103ProbePanel}">
                         <Grid x:Name="F103ProbePanel" Visibility="Collapsed" SizeChanged="OnWorkflowSizeChanged">
@@ -556,77 +600,39 @@
                             </Border>
                         </Grid>
                     </Border>
-                    <Grid Grid.Row="4" SizeChanged="OnAuxiliarySizeChanged">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="56*" />
-                            <ColumnDefinition Width="12" />
-                            <ColumnDefinition Width="44*" />
-                        </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <Border x:Name="LogCard" Style="{StaticResource Card}" Padding="12,9">
-                            <DockPanel>
-                                <DockPanel DockPanel.Dock="Top" Margin="1,0,0,7">
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                        <CheckBox x:Name="AutoScrollCheck" Content="自动滚动" Style="{StaticResource Switch}" IsChecked="True" Margin="0,0,7,0" />
-                                        <Button Content="清空" Click="OnClearLog" Style="{StaticResource Small}" Margin="0,0,5,0" />
-                                        <Button Content="导出" Click="OnExportLog" Style="{StaticResource Small}" />
-                                    </StackPanel>
-                                    <TextBlock Text="实时日志" Style="{StaticResource Heading}" />
-                                </DockPanel>
-                                <Border CornerRadius="7" Background="#142235" Padding="3" MinHeight="112">
-                                    <ListBox x:Name="LiveLog" Height="133" BorderThickness="0" Background="Transparent"
-                                             FontFamily="Consolas, Microsoft YaHei UI" FontSize="12"
-                                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="实时日志">
-                                        <ListBox.ItemContainerStyle>
-                                            <Style TargetType="ListBoxItem">
-                                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                                <Setter Property="Padding" Value="5,2" />
-                                            </Style>
-                                        </ListBox.ItemContainerStyle>
-                                        <ListBox.ItemTemplate>
-                                            <DataTemplate>
-                                                <DockPanel>
-                                                    <TextBlock DockPanel.Dock="Left" Text="{Binding Time}" Foreground="#A9BCD7" Width="88" />
-                                                    <TextBlock DockPanel.Dock="Left" Text="{Binding Level}" Foreground="{Binding Brush}" Width="48" />
-                                                    <TextBlock Text="{Binding Message}" Foreground="#EDF4FF" TextWrapping="Wrap" />
-                                                </DockPanel>
-                                            </DataTemplate>
-                                        </ListBox.ItemTemplate>
-                                    </ListBox>
-                                </Border>
+                    <Border Grid.Row="4" x:Name="LogCard" Style="{StaticResource Card}" Padding="12,9">
+                        <DockPanel>
+                            <DockPanel DockPanel.Dock="Top" Margin="1,0,0,7">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <CheckBox x:Name="AutoScrollCheck" Content="自动滚动" Style="{StaticResource Switch}" IsChecked="True" Margin="0,0,7,0" />
+                                    <Button Content="清空" Click="OnClearLog" Style="{StaticResource Small}" Margin="0,0,5,0" />
+                                    <Button Content="导出" Click="OnExportLog" Style="{StaticResource Small}" />
+                                </StackPanel>
+                                <TextBlock Text="实时日志" Style="{StaticResource Heading}" />
                             </DockPanel>
-                        </Border>
-                        <Border x:Name="DeviceCard" Grid.Column="2" Style="{StaticResource Card}" Padding="12,9">
-                            <StackPanel>
-                                <TextBlock Text="设备信息" Style="{StaticResource Heading}" Margin="1,0,0,4" />
-                                <TextBlock x:Name="InstrumentTitle" Text="未识别仪器" FontWeight="Bold" FontSize="17" Margin="1,0,0,2" />
-                                <TextBlock x:Name="InstrumentDetails" Foreground="{StaticResource Muted}" Margin="1,0,0,6"
-                                           TextWrapping="Wrap" FontSize="12" />
-                                <ItemsControl x:Name="DeviceDetails">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
+                            <Border CornerRadius="7" Background="#142235" Padding="3" MinHeight="112">
+                                <ListBox x:Name="LiveLog" Height="133" BorderThickness="0" Background="Transparent"
+                                         FontFamily="Consolas, Microsoft YaHei UI" FontSize="12"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="实时日志">
+                                    <ListBox.ItemContainerStyle>
+                                        <Style TargetType="ListBoxItem">
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                            <Setter Property="Padding" Value="5,2" />
+                                        </Style>
+                                    </ListBox.ItemContainerStyle>
+                                    <ListBox.ItemTemplate>
                                         <DataTemplate>
-                                            <Border CornerRadius="4" Background="#F4F7FC" Margin="0,0,5,3">
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="78" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                                    <Border Background="#EAF0F8" Padding="6,4" CornerRadius="4,0,0,4">
-                                                        <TextBlock Text="{Binding Label}" FontSize="12" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" />
-                                                    </Border>
-                                                    <TextBlock Grid.Column="1" Text="{Binding Value}" Padding="6,4" FontSize="12"
-                                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Value}" AutomationProperties.Name="{Binding Value}" />
-                                                </Grid>
-                                            </Border>
+                                            <DockPanel>
+                                                <TextBlock DockPanel.Dock="Left" Text="{Binding Time}" Foreground="#A9BCD7" Width="88" />
+                                                <TextBlock DockPanel.Dock="Left" Text="{Binding Level}" Foreground="{Binding Brush}" Width="48" />
+                                                <TextBlock Text="{Binding Message}" Foreground="#EDF4FF" TextWrapping="Wrap" />
+                                            </DockPanel>
                                         </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </StackPanel>
-                        </Border>
-                    </Grid>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </Border>
+                        </DockPanel>
+                    </Border>
                 </Grid>
             </ScrollViewer>
             <Border Grid.Row="1" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="19,8">

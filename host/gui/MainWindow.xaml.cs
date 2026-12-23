@@ -13,9 +13,9 @@ public partial class MainWindow : Window
 {
     private static readonly ProductTopologyChoice[] ProductTopologyChoices =
     [
-        new("IC1000-高压泵", "f103"),
-        new("IC1000-EG（串口直连）", "ic1000-eg"),
         new("IC1000-主控板", "ic1000-host"),
+        new("IC1000-EG（串口直连）", "ic1000-eg"),
+        new("IC1000-高压泵", "f103"),
         new("IC1000-AS160进样器", "f103"),
         new("IC2000-中位机", "f429-network")
     ];
@@ -81,8 +81,8 @@ public partial class MainWindow : Window
             _instrument = null;
             ProbeStatusText = string.Empty;
             HandshakeStatusText = string.Empty;
-            ModeLabel.Text = "离线模拟";
-            InstrumentTitle.Text = "离线模拟";
+            ModeLabel.Text = "拓扑预览";
+            InstrumentTitle.Text = "拓扑预览";
             InstrumentDetails.Text = choice.Name;
             RefreshDeviceDetails(null);
             LoadPlan(profile);
@@ -296,7 +296,6 @@ public partial class MainWindow : Window
         ImageCheckButton.IsEnabled = WriteButton.IsEnabled = StartAppButton.IsEnabled && hasDirectImage;
         UpgradeButton.Content = IsEgDirect ? "升级EG" : "一键升级";
         DashboardProgressLabel.Text = IsEgDirect ? "EG升级进度" : "总体升级进度";
-        RunButton.IsEnabled = _cancellation is null && (!IsF107Host || _device is null);
     }
 
     private InstrumentModule? DirectModule => _instrument?.EntryModule;
@@ -883,7 +882,7 @@ public partial class MainWindow : Window
     {
         AdvancedPopup.IsOpen = false;
         _cancellation = cancellation;
-        RunButton.IsEnabled = ProfilePicker.IsEnabled = SerialPortPanel.IsEnabled = F103ProbePanel.IsEnabled = false;
+        ProfilePicker.IsEnabled = SerialPortPanel.IsEnabled = F103ProbePanel.IsEnabled = false;
         StartHostAppButton.IsEnabled = false;
         ReadDownstreamVersionsButton.IsEnabled = false;
         AutoDetectCheck.IsEnabled = false;
@@ -900,7 +899,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        RunButton.IsEnabled = ProfilePicker.IsEnabled = SerialPortPanel.IsEnabled = F103ProbePanel.IsEnabled = true;
+        ProfilePicker.IsEnabled = SerialPortPanel.IsEnabled = F103ProbePanel.IsEnabled = true;
         AutoDetectCheck.IsEnabled = true;
         PlanGrid.IsEnabled = true;
         CancelButton.IsEnabled = false;
@@ -971,93 +970,6 @@ public partial class MainWindow : Window
         RunStatusText = "等待开始";
         ResetDashboard();
         ElapsedLabel.Text = string.Empty;
-        RefreshUpgradeTarget();
-    }
-
-    private async void OnRun(object sender, RoutedEventArgs e)
-    {
-        if (ProfilePicker.SelectedItem is not ProductTopologyChoice choice || _cancellation is not null ||
-            (IsF107Host && _device is not null))
-            return;
-
-        ProductProfile profile = choice.Topology;
-        bool isInstrumentView = F103ProbePanel.Visibility == Visibility.Visible;
-        bool temporaryPlan = isInstrumentView && DirectModule is null && !IsF107Host;
-        bool restartDiscovery = CancelAutomaticHandshake();
-        using var cancellation = new CancellationTokenSource();
-        BeginOperation(cancellation, canCancel: true);
-        if (isInstrumentView && DirectModule is not null)
-        {
-            RunProgress.Maximum = _rows.Count;
-            RunProgress.Value = 0;
-        }
-        else
-        {
-            if (temporaryPlan)
-                FirmwareColumn.Visibility = Visibility.Collapsed;
-            LoadPlan(profile);
-        }
-        ProbeStatusText = string.Empty;
-        RunStatusText = "正在模拟升级";
-        DashboardProgressLabel.Text = "总体升级进度";
-        ElapsedLabel.Text = string.Empty;
-        var clock = Stopwatch.StartNew();
-        StartDashboardClock(clock);
-        SetDashboardStatus("模拟中");
-        AddLog($"开始模拟 · {choice.Name}");
-
-        try
-        {
-            var runner = new UpgradeRunner(new SimulatedUpgradeSession());
-            var progress = new Progress<UpgradeUpdate>(ApplyUpdate);
-            var results = await runner.RunAsync(profile, progress, cancellation.Token);
-            int succeeded = results.Values.Count(status => status == UpgradeStatus.Succeeded);
-            RunStatusText = cancellation.IsCancellationRequested
-                ? $"已取消 · {succeeded}/{results.Count} 个模块成功"
-                : $"模拟结束 · {succeeded}/{results.Count} 个模块成功";
-            SetDashboardStatus(cancellation.IsCancellationRequested ? "已取消" :
-                succeeded == results.Count ? "模拟完成" : "模拟失败");
-            AddLog(RunStatusText);
-        }
-        finally
-        {
-            StopDashboardClock();
-            ElapsedLabel.Text = $"本次耗时 {clock.Elapsed.TotalSeconds:F1} s";
-            if (temporaryPlan)
-            {
-                _rows.Clear();
-                _rowIndexes.Clear();
-                NodeCount.Text = "0 个模块";
-                FirmwareColumn.Visibility = Visibility.Visible;
-            }
-            RefreshUpgradeTarget();
-            FinishOperation();
-            if (restartDiscovery && !_closeWhenIdle)
-            {
-                if (_device is null)
-                    _handshakeConnection = null;
-                UpdateAutomaticHandshake();
-            }
-        }
-    }
-
-    private void ApplyUpdate(UpgradeUpdate update)
-    {
-        int index = _rowIndexes[update.NodeId];
-        string status = update.Status switch
-        {
-            UpgradeStatus.Running => "进行中",
-            UpgradeStatus.Succeeded => "成功",
-            UpgradeStatus.Failed => "失败",
-            UpgradeStatus.Blocked => "暂缓",
-            UpgradeStatus.Cancelled => "已取消",
-            _ => "待执行"
-        };
-        _rows[index] = _rows[index] with { Status = status, Message = update.Message,
-            Percent = update.Status == UpgradeStatus.Succeeded ? 100 : 0 };
-        AddLog($"{update.NodeId} · {update.Message}", update.Status == UpgradeStatus.Failed ? "ERROR" : "INFO");
-        if (update.Status is not (UpgradeStatus.Pending or UpgradeStatus.Running))
-            RunProgress.Value += 1;
         RefreshUpgradeTarget();
     }
 

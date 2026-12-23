@@ -118,12 +118,6 @@ public partial class MainWindow
         }).ToArray();
     }
 
-    private void OnConnectionSizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        bool wrap = SerialPortPanel.Visibility == Visibility.Visible && e.NewSize.Width < 1050;
-        ConnectionActions.Margin = new Thickness(0, wrap ? 3 : 20, 0, 3);
-    }
-
     private void OnWorkflowSizeChanged(object sender, SizeChangedEventArgs e)
     {
         bool wrap = e.NewSize.Width < 1000;
@@ -142,10 +136,13 @@ public partial class MainWindow
         TargetIcon.Visibility = e.NewSize.Width < 690 ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void OnAuxiliarySizeChanged(object sender, SizeChangedEventArgs e)
+    private void OnConnectionCardsSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        bool stack = e.NewSize.Width < 725;
-        Grid.SetColumnSpan(LogCard, stack ? 3 : 1);
+        if (!e.WidthChanged)
+            return;
+
+        bool stack = e.NewSize.Width < 1030;
+        Grid.SetColumnSpan(ConnectionCard, stack ? 3 : 1);
         Grid.SetColumnSpan(DeviceCard, stack ? 3 : 1);
         Grid.SetColumn(DeviceCard, stack ? 0 : 2);
         Grid.SetRow(DeviceCard, stack ? 1 : 0);
@@ -389,9 +386,9 @@ public partial class MainWindow
 
         public static StatusColors For(string status) => status switch
         {
-            "升级成功" or "模拟完成" or "成功" or "已运行" => Succeeded,
-            "升级失败" or "模拟失败" or "失败" => Failed,
-            "升级中" or "模拟中" or "进行中" or "写入中" or "校验中" => Active,
+            "升级成功" or "成功" or "已运行" => Succeeded,
+            "升级失败" or "失败" => Failed,
+            "升级中" or "进行中" or "写入中" or "校验中" => Active,
             "已写入" or "待确认" or "已取消" or "暂缓" => Attention,
             _ => Waiting
         };
