@@ -1,13 +1,20 @@
 #include "boot_app.h"
 #include "boot_flash.h"
 #include "boot_board_identity.h"
+#ifdef BOOT_SERIAL_COUNT
 #include "boot_serial.h"
+#endif
 #include "cmsis_os.h"
 #include "boot_service.h"
-#ifdef BOOT_SERIAL_ROUTE_LINK
+#ifdef BOOT_CAN_REQUEST_ID
+#include "boot_can.h"
+#endif
+#if defined(BOOT_SERIAL_ROUTE_LINK) || defined(BOOT_CAN_REQUEST_ID)
 #include "ota_route.h"
 
+#ifdef BOOT_SERIAL_ROUTE_LINK
 static OtaRouteReceiver route_rx;
+#endif
 static uint8_t route_inner[BOOT_INFO_MAX_REQUEST_SIZE];
 static uint8_t route_reply[OTA_ROUTE_REPLY_MAX];
 
@@ -73,6 +80,34 @@ static uint16_t relay_downstream_frame(const uint8_t *frame, uint16_t size, cons
 }
 #endif
 
+#if !defined(BOOT_GATEWAY_BUS_LINK) || defined(BOOT_CAN_REQUEST_ID)
+static uint16_t handle_addressed_request(BootInfoReceiver *receiver, BootInfoSession *session,
+                                         const BootDeviceIdentity *device, const uint8_t *frame, uint16_t size,
+                                         uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE])
+{
+  uint16_t index;
+  uint16_t reply_size = 0U;
+  size = OtaRoute_UnwrapRequest(frame, size, device->board_type, device->node_id,
+                                route_inner, sizeof(route_inner));
+  if (size == 0U)
+  {
+    return 0U;
+  }
+  receiver->count = 0U;
+  for (index = 0U; index < size; ++index)
+  {
+    reply_size = BootInfo_ReceiveByte(receiver, session, route_inner[index], device, reply);
+  }
+  if (reply_size == 0U)
+  {
+    return 0U;
+  }
+  return OtaRoute_WrapReply(device->board_type, device->node_id, route_inner[4],
+                            OTA_ROUTE_OK, reply, reply_size, route_reply);
+}
+#endif
+
+#ifdef BOOT_SERIAL_ROUTE_LINK
 static uint16_t receive_routed_link(BootInfoReceiver *receiver, BootInfoSession *session,
                                    const BootDeviceIdentity *device, uint8_t byte,
                                    uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE], const uint8_t **response)
@@ -105,9 +140,8 @@ static uint16_t receive_routed_link(BootInfoReceiver *receiver, BootInfoSession 
 #ifdef BOOT_GATEWAY_BUS_LINK
     return relay_downstream_frame(frame, size, response);
 #else
-    size = OtaRoute_UnwrapRequest(frame, size, device->board_type, device->node_id,
-                                  route_inner, sizeof(route_inner));
-    frame = route_inner;
+    *response = route_reply;
+    return handle_addressed_request(receiver, session, device, frame, size, reply);
 #endif
   }
   else if (size > BOOT_INFO_MAX_REQUEST_SIZE)
@@ -118,21 +152,21 @@ static uint16_t receive_routed_link(BootInfoReceiver *receiver, BootInfoSession 
   {
     reply_size = BootInfo_ReceiveByte(receiver, session, frame[index], device, reply);
   }
-  if (routed && reply_size != 0U)
-  {
-    *response = route_reply;
-    return OtaRoute_WrapReply(device->board_type, device->node_id, frame[4], OTA_ROUTE_OK,
-                              reply, reply_size, route_reply);
-  }
   return reply_size;
 }
+#endif
 #endif
 
 #define BOOT_AUTO_START_WINDOW_MS 5000U
 
 void BootService_Run(void)
 {
+#ifdef BOOT_SERIAL_COUNT
   static BootInfoReceiver receivers[BOOT_SERIAL_COUNT];
+#endif
+#ifdef BOOT_CAN_REQUEST_ID
+  static BootInfoReceiver can_receiver;
+#endif
   static BootInfoSession session;
   BootDeviceIdentity device;
   static uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE];
@@ -148,16 +182,21 @@ void BootService_Run(void)
   device.uid[1] = HAL_GetUIDw1();
   device.uid[2] = HAL_GetUIDw2();
 
-  receivers[BOOT_SERIAL_PROBE_LINK].allow_text_probe = 1U;
   boot_window_start = HAL_GetTick();
+#ifdef BOOT_SERIAL_COUNT
+  receivers[BOOT_SERIAL_PROBE_LINK].allow_text_probe = 1U;
   BootSerial_Start();
+#endif
+#ifdef BOOT_CAN_REQUEST_ID
+  BootCan_Start(BOOT_CAN_REQUEST_ID, BOOT_CAN_REPLY_ID);
+#endif
 
   for (;;)
   {
-    unsigned link;
     uint8_t had_input = 0U;
 
-    for (link = 0U; link < BOOT_SERIAL_COUNT; ++link)
+#ifdef BOOT_SERIAL_COUNT
+    for (unsigned link = 0U; link < BOOT_SERIAL_COUNT; ++link)
     {
       BootInfoReceiver *receiver = &receivers[link];
       uint8_t request;
@@ -219,6 +258,28 @@ void BootService_Run(void)
       /* A partial reply leaves RUN_APP available for a host retry. */
       receiver->run_requested = 0U;
     }
+#endif
+#ifdef BOOT_CAN_REQUEST_ID
+    {
+      const uint8_t *packet;
+      uint16_t packet_size = BootCan_Read(&packet);
+      if (packet_size != 0U)
+      {
+        uint16_t reply_size = handle_addressed_request(&can_receiver, &session, &device, packet, packet_size, reply);
+        had_input = 1U;
+        if (reply_size != 0U)
+        {
+          auto_start_pending = 0U;
+          if (BootCan_Reply(route_reply, reply_size) == HAL_OK && can_receiver.run_requested != 0U)
+          {
+            BootJump_Request();
+            NVIC_SystemReset();
+          }
+          can_receiver.run_requested = 0U;
+        }
+      }
+    }
+#endif
     if (auto_start_pending != 0U &&
         (HAL_GetTick() - boot_window_start) >= BOOT_AUTO_START_WINDOW_MS)
     {

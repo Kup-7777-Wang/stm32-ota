@@ -1,0 +1,18 @@
+#ifndef BOOT_TARGET_H
+#define BOOT_TARGET_H
+
+#define BOOT_TARGET_CHIP         0x0103U
+#define BOOT_TARGET_SRAM_END     0x2000C000U
+
+#define BOOT_FLASH_DEVICE_KIB   256U
+#define BOOT_FLASH_START        0x08000000U
+#define BOOT_FLASH_STATE_START  0x08010000U
+#define BOOT_FLASH_IMAGE_START  0x08010800U
+#define BOOT_FLASH_END          0x08040000U
+#define BOOT_FLASH_PAGE_SIZE    0x800U
+
+/* ISO-TP physical addressing: AS160 (0x6D) <-> Tigger (0x6E). */
+#define BOOT_CAN_REQUEST_ID     0x18DA6E6DU
+#define BOOT_CAN_REPLY_ID       0x18DA6D6EU
+
+#endif

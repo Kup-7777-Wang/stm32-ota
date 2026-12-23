@@ -223,15 +223,19 @@ uint16_t BootInfo_ReceiveByte(BootInfoReceiver *receiver, BootInfoSession *sessi
                               const BootDeviceIdentity *device,
                               uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE])
 {
+#ifdef BOOT_TARGET_PROBE_REPLY
     static const char probe_reply[] = BOOT_TARGET_PROBE_REPLY;
+#endif
     uint16_t payload_size;
     uint16_t frame_size;
     uint8_t command;
 
+#ifdef BOOT_TARGET_PROBE_REPLY
     if (receiver->allow_text_probe != 0U && receiver->count == 0U && byte == '?') {
         memcpy(reply, probe_reply, sizeof(probe_reply) - 1U);
         return (uint16_t)(sizeof(probe_reply) - 1U);
     }
+#endif
     if (receiver->count == 0U && byte != FRAME_START_1) {
         return 0U;
     }
