@@ -16,7 +16,7 @@ public partial class MainWindow : Window
         new("IC1000-主控板", "ic1000-host"),
         new("IC1000-EG（串口直连）", "ic1000-eg"),
         new("IC1000-高压泵", "f103"),
-        new("IC1000-AS160进样器", "f103"),
+        new("IC1000-AS160进样器", "ic1000-as160"),
         new("IC2000-中位机", "f429-network")
     ];
 
@@ -27,7 +27,7 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _handshakeCancellation;
     private SerialConnection? _handshakeConnection;
     private F103DetectedDevice? _device;
-    private readonly Dictionary<BoardType, DownstreamState> _downstream = [];
+    private readonly Dictionary<ushort, DownstreamState> _downstream = [];
     private InstrumentUpgradeProfile? _instrument;
     private bool _bootloaderLocked;
     private bool _refreshingPorts;
@@ -60,18 +60,18 @@ public partial class MainWindow : Window
         ProductProfile profile = choice.Topology;
         bool usesSerial = profile.Root.Link is "串口" or "RS485";
         bool isF103 = profile.Id == "f103";
-        bool canUpgradeSerial = isF103 || IsF107Host || IsEgDirect;
+        bool canUpgradeSerial = isF103 || HasDownstream || IsEgDirect;
         SerialPortPanel.Visibility = usesSerial ? Visibility.Visible : Visibility.Collapsed;
         F103ProbePanel.Visibility = canUpgradeSerial ? Visibility.Visible : Visibility.Collapsed;
-        BaudRatePicker.ToolTip = IsF107Host
-            ? "此处设置主控板的 PC 入口。主控板到下游的 RS485 由固件配置。"
+        BaudRatePicker.ToolTip = HasDownstream
+            ? $"设置 PC 到{GatewayName}的串口波特率。下游 {DownstreamLink} 由设备固件配置。"
             : "选择与直连设备一致的波特率";
         FirmwareColumn.Visibility = F103ProbePanel.Visibility;
         VersionColumn.Visibility = FirmwareColumn.Visibility;
         AutoDetectCheck.Visibility = FirmwareColumn.Visibility;
         RouteColumn.Header = isF103 ? "模块" : "节点路径";
-        RouteColumn.Width = new DataGridLength(IsF107Host ? 24 : 17, DataGridLengthUnitType.Star);
-        FirmwareColumn.Width = new DataGridLength(IsF107Host ? 17 : 19, DataGridLengthUnitType.Star);
+        RouteColumn.Width = new DataGridLength(HasDownstream ? 24 : 17, DataGridLengthUnitType.Star);
+        FirmwareColumn.Width = new DataGridLength(HasDownstream ? 17 : 19, DataGridLengthUnitType.Star);
         PlanTitle.Text = canUpgradeSerial ? "仪器模块与固件" : "升级顺序";
         if (canUpgradeSerial)
             ShowInstrument(null);
@@ -110,7 +110,11 @@ public partial class MainWindow : Window
     }
 
     private bool IsF107Host => ProfilePicker.SelectedItem is ProductTopologyChoice { Topology.Id: "ic1000-host" };
+    private bool IsAs160 => ProfilePicker.SelectedItem is ProductTopologyChoice { Topology.Id: "ic1000-as160" };
     private bool IsEgDirect => ProfilePicker.SelectedItem is ProductTopologyChoice { Topology.Id: "ic1000-eg" };
+    private bool HasDownstream => IsF107Host || IsAs160;
+    private string GatewayName => IsAs160 ? "进样器" : "主控板";
+    private string DownstreamLink => IsAs160 ? "CAN" : "RS485";
 
     private OtaChip SelectedChip => IsF107Host || IsEgDirect ? OtaChip.STM32F107 : OtaChip.STM32F103;
 
@@ -126,18 +130,18 @@ public partial class MainWindow : Window
 
     private readonly record struct SerialConnection(string Port, int BaudRate);
 
-    private bool IsDownstream(PlanRow? row) => IsF107Host &&
-        row?.Module?.Board is BoardType.Ic1000HighPressurePump or BoardType.Ic1000Generator;
+    private bool IsDownstream(PlanRow? row) => HasDownstream &&
+        row?.Module is InstrumentModule module && module != DirectModule;
 
-    private string AddressedName(PlanRow? row) =>
-        IsEgDirect || row?.Module?.Board == BoardType.Ic1000Generator ? "EG" : "高压泵";
+    private string AddressedName(PlanRow? row) => IsAs160 ? "Tigger 触发板"
+        : IsEgDirect || row?.Module?.Board == BoardType.Ic1000Generator ? "EG" : "高压泵";
 
     private PlanRow? SelectedUpgradeRow => PlanGrid.SelectedItem is PlanRow selected
         ? selected.Module is not null ? selected : null
         : DirectRow;
 
     private DownstreamState? DownstreamFor(PlanRow? row) =>
-        row?.Module is InstrumentModule module ? _downstream.GetValueOrDefault(module.Board) : null;
+        row?.Module is InstrumentModule module ? _downstream.GetValueOrDefault(module.Address) : null;
 
     private F103DetectedDevice? DeviceFor(PlanRow? row) =>
         row?.Module is null ? null : IsDownstream(row) ? DownstreamFor(row)?.Device : _device;
@@ -164,7 +168,7 @@ public partial class MainWindow : Window
         SerialConnection? selected = SelectedConnection;
         if (selected == _handshakeConnection)
         {
-            if (IsF107Host || AutoDetectCheck.IsChecked != true || selected is not SerialConnection connection ||
+            if (HasDownstream || AutoDetectCheck.IsChecked != true || selected is not SerialConnection connection ||
                 _handshakeCancellation is not null)
                 return;
 
@@ -189,6 +193,7 @@ public partial class MainWindow : Window
         OtaChip chip = SelectedChip;
         bool egDirect = IsEgDirect;
         bool mainBoard = IsF107Host;
+        bool as160 = IsAs160;
         using var cancellation = new CancellationTokenSource();
         _handshakeCancellation = cancellation;
         CancelButton.IsEnabled = true;
@@ -204,6 +209,8 @@ public partial class MainWindow : Window
                 {
                     if (egDirect)
                         return F103SerialProbe.DiscoverEgDirect(connection.Port, connection.BaudRate, cancellation.Token);
+                    if (as160)
+                        return F103SerialProbe.DiscoverAs160Direct(connection.Port, connection.BaudRate, cancellation.Token);
 
                     if (target is null)
                         return F103SerialProbe.DiscoverDevice(connection.Port, cancellation.Token, connection.BaudRate, chip);
@@ -276,23 +283,25 @@ public partial class MainWindow : Window
         WaitButton.IsEnabled = PingButton.IsEnabled = InfoButton.IsEnabled = available && !oneClickOnly;
         WaitButton.Visibility = PingButton.Visibility = InfoButton.Visibility = ImageCheckButton.Visibility =
             WriteButton.Visibility = oneClickOnly ? Visibility.Collapsed : Visibility.Visible;
-        StartAppButton.Visibility = oneClickOnly || IsF107Host ? Visibility.Collapsed : Visibility.Visible;
-        StartHostAppButton.Visibility = IsF107Host ? Visibility.Visible : Visibility.Collapsed;
-        StartHostAppButton.IsEnabled = available && IsF107Host && DirectModule is { Board: BoardType.Ic1000Host } &&
-            _device is { Board: BoardType.Ic1000Host, InBootloader: true };
+        StartAppButton.Visibility = oneClickOnly || HasDownstream ? Visibility.Collapsed : Visibility.Visible;
+        StartHostAppButton.Visibility = HasDownstream ? Visibility.Visible : Visibility.Collapsed;
+        StartHostAppButton.Content = $"启动{GatewayName} APP";
+        StartHostAppButton.ToolTip = $"识别到{GatewayName}处于 Bootloader 后，可启动已写入的 APP。";
+        StartHostAppButton.IsEnabled = available && HasDownstream && DirectModule is not null &&
+            _device is { InBootloader: true };
         ReadDownstreamVersionsButton.Visibility = AppVersionColumn.Visibility =
-            IsF107Host ? Visibility.Visible : Visibility.Collapsed;
-        ReadDownstreamVersionsButton.IsEnabled = available && IsF107Host && _device is { Board: BoardType.Ic1000Host };
+            HasDownstream ? Visibility.Visible : Visibility.Collapsed;
+        ReadDownstreamVersionsButton.IsEnabled = available && HasDownstream && DirectModule is not null;
         ProbeButton.IsEnabled = available;
         ProbeButton.Content = IsDownstream(row) && _device is { InBootloader: false }
             ? $"读取{AddressedName(row)} APP 版本"
-            : oneClickOnly ? AddressedName(row) == "EG" ? "识别 EG" : "识别泵板" : "识别仪器";
+            : oneClickOnly ? $"识别{AddressedName(row)}" : "识别仪器";
         AdvancedButton.IsEnabled = available;
         FirmwareFolderButton.IsEnabled = available && _instrument is not null;
         SelectImageButton.IsEnabled = available && row is not null;
         StartAppButton.IsEnabled = available && !oneClickOnly && row is not null;
         bool hasDirectImage = row?.ImagePath is not null && DeviceFor(row) is not null;
-        UpgradeButton.IsEnabled = available && (IsF107Host ? _device is not null && GetHostUpgradeItems().Count > 0 : hasDirectImage);
+        UpgradeButton.IsEnabled = available && (HasDownstream ? _device is not null && GetHostUpgradeItems().Count > 0 : hasDirectImage);
         ImageCheckButton.IsEnabled = WriteButton.IsEnabled = StartAppButton.IsEnabled && hasDirectImage;
         UpgradeButton.Content = IsEgDirect ? "升级EG" : "一键升级";
         DashboardProgressLabel.Text = IsEgDirect ? "EG升级进度" : "总体升级进度";
@@ -318,6 +327,8 @@ public partial class MainWindow : Window
         _device = device;
         _appStartAcknowledged = false;
         InstrumentUpgradeProfile? instrument = device is null ? null : InstrumentUpgradeProfile.FindByEntryBoard(device.Board);
+        if (!IsAs160 && device?.Board == BoardType.Ic1000As160Sampler)
+            instrument = null;
         string? model = instrument?.Model;
         _instrument = instrument is not null && instrument.EntryModule.Address == device?.NodeId ? instrument : null;
         ModeLabel.Text = model ?? "串口识别";
@@ -326,7 +337,7 @@ public partial class MainWindow : Window
         if (!sameDevice)
         {
             _downstream.Clear();
-            if (IsF107Host && ProfilePicker.SelectedItem is ProductTopologyChoice choice)
+            if (HasDownstream && ProfilePicker.SelectedItem is ProductTopologyChoice choice)
             {
                 PopulatePlan(choice.Topology, _instrument, device, showDeviceSupport: true);
             }
@@ -361,7 +372,7 @@ public partial class MainWindow : Window
             UpdateReportedBootVersion(device.NodeId, info);
         }
         if (device is not null)
-            UpdateReportedAppVersion(device.Board, device.AppVersion);
+            UpdateReportedAppVersion(device.NodeId, device.AppVersion);
         NodeCount.Text = $"{_rows.Count} 个模块";
         RefreshFirmwareSummary();
         RefreshActiveDevice();
@@ -410,17 +421,23 @@ public partial class MainWindow : Window
         _ = CaptureSelectedTarget(connection);
     }
 
-    private Task IdentifyThroughHost(InstrumentModule module) =>
-        RunSerialAction($"正在锁定主控板 Bootloader 并识别{AddressedName(SelectedUpgradeRow)}…", (connection, token, _, _) =>
+    private Task IdentifyThroughHost(InstrumentModule module)
+    {
+        string name = AddressedName(SelectedUpgradeRow);
+        return RunSerialAction($"正在经{GatewayName}识别{name}…", (connection, token, _, _) =>
         {
-            F103DetectedDevice device = module.Board == BoardType.Ic1000Generator
-                ? F103SerialProbe.DiscoverEgViaHost(connection.Port, token, connection.BaudRate)
-                : F103SerialProbe.DiscoverPumpViaHost(connection.Port, token, connection.BaudRate);
+            F103DetectedDevice device = module.Board switch
+            {
+                BoardType.Ic1000As160Sampler => F103SerialProbe.DiscoverTiggerViaAs160(connection.Port, token, connection.BaudRate),
+                BoardType.Ic1000Generator => F103SerialProbe.DiscoverEgViaHost(connection.Port, token, connection.BaudRate),
+                _ => F103SerialProbe.DiscoverPumpViaHost(connection.Port, token, connection.BaudRate)
+            };
             string mode = device.InBootloader ? $"Bootloader {device.BootInfo?.BootloaderVersion}" : $"APP {device.AppVersion}";
             return new SerialOutcome(
-                $"已识别{device.Board.GetDisplayName()} · 底板 {(ushort)device.Board} · 节点 {device.NodeId} · {mode}\nUID {device.Uid}",
+                $"已识别{name} · 底板 {(ushort)device.Board} · 节点 {device.NodeId} · {mode}\nUID {device.Uid}",
                 DetectedDevice: device);
         }, canCancel: true, viaHost: true);
+    }
 
     private async void OnReadF103Info(object sender, RoutedEventArgs e)
     {
@@ -457,7 +474,7 @@ public partial class MainWindow : Window
         string? uid = _device?.Uid;
         var dialog = new OpenFileDialog
         {
-            Title = $"选择 {module.Board.GetDisplayName()} 固件",
+            Title = $"选择 {module.FirmwareName} 固件",
             Filter = "BIN 镜像 (*.bin)|*.bin",
             CheckFileExists = true,
             FileName = module.FirmwareName
@@ -545,7 +562,7 @@ public partial class MainWindow : Window
         if (DirectModule is not InstrumentModule module || _device is not F103DetectedDevice device)
             return;
 
-        string target = IsF107Host ? "主控板 " : string.Empty;
+        string target = HasDownstream ? $"{GatewayName} " : string.Empty;
         await RunSerialAction($"正在请求启动{target}APP…", (connection, token, _, acknowledged) =>
         {
             F103AppLaunchResult result = F103SerialProbe.RunAppAndConfirm(connection.Port, module.Board, module.Address,
@@ -559,7 +576,7 @@ public partial class MainWindow : Window
 
     private async void OnUpgradeImage(object sender, RoutedEventArgs e)
     {
-        if (IsF107Host)
+        if (HasDownstream)
             await RunHostUpgrade();
         else
             await RunUpgrade(runAfterWrite: true);
@@ -608,6 +625,7 @@ public partial class MainWindow : Window
         bool keepDownstreamSelection = !viaHost && IsDownstream(SelectedUpgradeRow);
         int rowIndex = row?.Module is InstrumentModule module ? _rowIndexes.GetValueOrDefault(module.NodeId, -1) : -1;
         F103DetectedDevice? gateway = viaHost ? _device : null;
+        string gatewayName = GatewayName;
         if ((isUpgrade && rowIndex < 0) || (viaHost && (!IsDownstream(row) || gateway is null)))
             return;
 
@@ -682,7 +700,7 @@ public partial class MainWindow : Window
                 outcome = await Task.Run(() =>
                 {
                     if (gateway is not null)
-                        gatewayBoot = CaptureGatewayBootloader(connection, gateway, cancellation.Token);
+                        gatewayBoot = CaptureGatewayBootloader(connection, gateway, gatewayName, cancellation.Token);
 
                     return action(connection, cancellation.Token, (written, total) => progress.Report((written, total)),
                         () => launchStatus.Report("RUN_APP 已应答 · 正在读取同一设备的 APP 版本"));
@@ -757,7 +775,7 @@ public partial class MainWindow : Window
             }
             else if (viaHost && rowIndex >= 0 && row?.Module is InstrumentModule failedModule)
             {
-                _downstream.Remove(failedModule.Board);
+                _downstream.Remove(failedModule.Address);
                 ReplaceRow(rowIndex, _rows[rowIndex] with
                 {
                     Status = "离线", Message = error.Message, VersionLabel = "—", AppVersionLabel = "—"
@@ -783,7 +801,7 @@ public partial class MainWindow : Window
             }
             FinishOperation();
             if (suppressHandshakeAfter && !_closeWhenIdle)
-                HandshakeStatusText = viaHost ? "主控板保持在 Bootloader。" : "自动握手已暂停。开始下一次升级时，请重新选择模块或镜像。";
+                HandshakeStatusText = viaHost ? $"{GatewayName}保持在 Bootloader。" : "自动握手已暂停。开始下一次升级时，请重新选择模块或镜像。";
             else if (wasHandshaking && !_closeWhenIdle)
             {
                 if (_device is null)
@@ -797,14 +815,14 @@ public partial class MainWindow : Window
     {
         if (viaHost)
         {
-            _downstream[device.Board] = new DownstreamState(device, appStartAcknowledged);
+            _downstream[device.NodeId] = new DownstreamState(device, appStartAcknowledged);
         }
         else
         {
             _device = device;
             _appStartAcknowledged = appStartAcknowledged;
         }
-        UpdateReportedAppVersion(device.Board, device.AppVersion);
+        UpdateReportedAppVersion(device.NodeId, device.AppVersion);
         RefreshActiveDevice();
     }
 
@@ -812,17 +830,17 @@ public partial class MainWindow : Window
     {
         if (outcome.DetectedDevice is F103DetectedDevice detected)
             SetOperationDevice(detected, viaHost: true, appStartAcknowledged: false);
-        else if (outcome.Launch?.Status == F103AppStatus.IdentityMismatch && (viaHost || IsEgDirect || IsF107Host))
+        else if (outcome.Launch?.Status == F103AppStatus.IdentityMismatch && (viaHost || IsEgDirect || HasDownstream))
         {
             if (viaHost && row?.Module is InstrumentModule module)
             {
-                _downstream.Remove(module.Board);
-                UpdateReportedAppVersion(module.Board, null);
+                _downstream.Remove(module.Address);
+                UpdateReportedAppVersion(module.Address, null);
             }
             else
             {
                 if (_device is F103DetectedDevice previous)
-                    UpdateReportedAppVersion(previous.Board, null);
+                    UpdateReportedAppVersion(previous.NodeId, null);
                 _device = null;
                 _appStartAcknowledged = false;
             }
@@ -948,11 +966,10 @@ public partial class MainWindow : Window
         {
             bool entry = step.Node.Id == profile.Root.Id;
             InstrumentModule? module = instrument?.Steps.FirstOrDefault(item => item.Module.NodeId == step.Node.Id)?.Module;
-            bool downstream = showDeviceSupport && step.Node.Id is "ic1000-pump" or "ic1000-eluent";
-            bool unsupported = showDeviceSupport && !entry && !downstream;
-            string status = unsupported ? "待接入" : downstream || (showDeviceSupport && module is null) ? "待识别" : "待执行";
-            string message = downstream ? module is not null ? "一键升级时自动识别此模块" : "请先识别主控板"
-                : unsupported ? "等待 USART3 转发升级接入" : string.Empty;
+            bool downstream = showDeviceSupport && !entry;
+            string status = downstream || (showDeviceSupport && module is null) ? "待识别" : "待执行";
+            string message = downstream ? module is not null ? "一键升级时自动识别此模块" : $"请先识别{GatewayName}"
+                : string.Empty;
             string version = entry && module is not null ? device?.BootInfo?.BootloaderVersion.ToString() ?? "—" : "—";
             _rowIndexes.Add(step.Node.Id, _rows.Count);
             _rows.Add(new PlanRow(_rows.Count + 1, step.Route, step.Node.Chip, step.Node.Link,

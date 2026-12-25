@@ -2,6 +2,12 @@
 
 STM32 在线升级（IAP + OTA）方案：下位机固件 + 上位机烧录工具，同仓库维护。
 
+## 下载 Windows 上位机
+
+[STM32-OTA-Setup.exe（Windows x64）](host/download/STM32-OTA-Setup.exe)
+
+在文件页面点击下载即可获取安装包。
+
 ## 目录结构
 
 ```

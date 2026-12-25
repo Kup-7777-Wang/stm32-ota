@@ -27,6 +27,8 @@ public static class F103SerialProbe
     private static readonly Version FirstRunnableBootloader = new(0, 7, 0);
     private static readonly RouteAddress PumpAddress = new(BoardType.Ic1000HighPressurePump, BootInfoFrame.PumpRelayNode);
     private static readonly RouteAddress EgAddress = new(BoardType.Ic1000Generator, BootInfoFrame.EgNode);
+    private static readonly RouteAddress As160Address = new(BoardType.Ic1000As160Sampler, BootInfoFrame.As160Node);
+    private static readonly RouteAddress TiggerAddress = new(BoardType.Ic1000As160Sampler, BootInfoFrame.TiggerNode);
 
     public static string Check(string portName) => Exchange(portName, DefaultBaudRate, port =>
     {
@@ -75,6 +77,15 @@ public static class F103SerialProbe
         DiscoverTarget(portName, baudRate, OtaChip.STM32F107, EgAddress, cancellationToken,
             "请确认主控板已更新到支持 EG 转发的 Bootloader，并检查 EG 的 RS485 接线。", route: EgAddress);
 
+    public static F103DetectedDevice DiscoverAs160Direct(string portName, int baudRate, CancellationToken cancellationToken) =>
+        DiscoverTarget(portName, baudRate, OtaChip.STM32F103, As160Address, cancellationToken,
+            "请检查进样器的直连串口和波特率。", route: null);
+
+    public static F103DetectedDevice DiscoverTiggerViaAs160(string portName, CancellationToken cancellationToken,
+        int baudRate = DefaultBaudRate) =>
+        DiscoverTarget(portName, baudRate, OtaChip.STM32F103, TiggerAddress, cancellationToken,
+            "请确认进样器固件支持 Tigger CAN 转发，并检查 500 kbps CAN 链路。", route: TiggerAddress);
+
     public static F103AppIdentity ReadDownstreamApp(string portName, BoardType board,
         CancellationToken cancellationToken, int baudRate = DefaultBaudRate)
     {
@@ -82,7 +93,8 @@ public static class F103SerialProbe
         {
             BoardType.Ic1000HighPressurePump => PumpAddress,
             BoardType.Ic1000Generator => EgAddress,
-            _ => throw new ArgumentOutOfRangeException(nameof(board), board, "请选择主控板下游的高压泵或 EG。")
+            BoardType.Ic1000As160Sampler => TiggerAddress,
+            _ => throw new ArgumentOutOfRangeException(nameof(board), board, "未配置该底板的下游转发地址。")
         };
         cancellationToken.ThrowIfCancellationRequested();
         return Exchange(portName, baudRate, port =>
@@ -94,7 +106,9 @@ public static class F103SerialProbe
             cancellationToken.ThrowIfCancellationRequested();
             if (reply.Length == 0)
             {
-                throw new IOException("未收到下游 APP 应答。请检查主控板的 OTA 转发、RS485 链路和目标板的 APP 协议。");
+                throw new IOException(board == BoardType.Ic1000As160Sampler
+                    ? "未收到 Tigger APP 应答。请检查进样器的 OTA 转发、CAN 链路和 Tigger APP 协议。"
+                    : "未收到下游 APP 应答。请检查主控板的 OTA 转发、RS485 链路和目标板的 APP 协议。");
             }
 
             F103AppIdentity app = BootInfoFrame.ParseAppIdentityReply(reply, sequence, ChipForBoard(board));
@@ -234,6 +248,13 @@ public static class F103SerialProbe
         WriteImage(portName, PumpAddress.Board, path, progress, cancellationToken,
             waitForBootloader: true, runAfterWrite: true, expectedNode: PumpAddress.Node,
             expectedUid: expectedUid, appAcknowledged: appAcknowledged, baudRate: baudRate, route: PumpAddress);
+
+    public static F103ImageCheckResult UpgradeTiggerViaAs160(string portName, string path, Action<uint, uint> progress,
+        CancellationToken cancellationToken, string? expectedUid = null, Action? appAcknowledged = null,
+        int baudRate = DefaultBaudRate) =>
+        WriteImage(portName, TiggerAddress.Board, path, progress, cancellationToken,
+            waitForBootloader: true, runAfterWrite: true, expectedNode: TiggerAddress.Node,
+            expectedUid: expectedUid, appAcknowledged: appAcknowledged, baudRate: baudRate, route: TiggerAddress);
 
     public static F103ImageCheckResult UpgradeEgDirect(string portName, string path, int baudRate,
         Action<uint, uint> progress, CancellationToken cancellationToken,
@@ -667,7 +688,7 @@ public static class F103SerialProbe
             byte[] inner = BootInfoFrame.ParseAddressedReply(frame.AsSpan(0, size), request[4], replySize,
                 route.Board, route.Node);
             if (inner.Length == 0 && !allowNoReply)
-                throw new TimeoutException("RS485 目标应答超时。");
+                throw new TimeoutException(route == TiggerAddress ? "Tigger CAN 转发应答超时。" : "RS485 目标应答超时。");
             return inner;
         }
         catch (TimeoutException) when (allowNoReply && received == 0)

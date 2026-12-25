@@ -20,6 +20,14 @@ public sealed class InstrumentUpgradeProfile
         ProductProfiles.All.Single(profile => profile.Id == "ic1000-eg"),
         [EgModule]);
 
+    private static readonly InstrumentUpgradeProfile Ic1000As160 = new(
+        "IC1000-AS160进样器",
+        ProductProfiles.All.Single(profile => profile.Id == "ic1000-as160"),
+        [
+            new("ic1000-as160", BootInfoFrame.As160Node, BoardType.Ic1000As160Sampler, "IC1000-AS160.bin"),
+            new("as160-tigger", BootInfoFrame.TiggerNode, BoardType.Ic1000As160Sampler, "AS160-Tigger.bin")
+        ]);
+
     private static readonly InstrumentUpgradeProfile Ic1000Host = new(
         "IC1000-主控板",
         ProductProfiles.All.Single(profile => profile.Id == "ic1000-host"),
@@ -48,6 +56,7 @@ public sealed class InstrumentUpgradeProfile
         BoardType.Ic1000HighPressurePump => Ic1000Pump,
         BoardType.Ic1000Host => Ic1000Host,
         BoardType.Ic1000Generator => Ic1000Eg,
+        BoardType.Ic1000As160Sampler => Ic1000As160,
         _ => null
     };
 

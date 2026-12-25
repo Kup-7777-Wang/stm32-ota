@@ -10,16 +10,15 @@ public partial class MainWindow
 
     private async Task ReadDownstreamVersions(IReadOnlyList<InstrumentModule> modules)
     {
-        if (_cancellation is not null || !IsF107Host || modules.Count == 0 ||
-            SelectedConnection is not SerialConnection connection ||
-            _device is not { Board: BoardType.Ic1000Host })
+        if (_cancellation is not null || !HasDownstream || modules.Count == 0 ||
+            SelectedConnection is not SerialConnection connection || DirectModule is null)
             return;
 
         using var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         CancelAutomaticHandshake();
         BeginOperation(cancellation, canCancel: true);
-        HandshakeStatusText = "正在通过主控板读取下游 APP 版本。";
+        HandshakeStatusText = $"正在通过{GatewayName}读取下游 APP 版本。";
         AddLog($"{HandshakeStatusText} · {connection.Port} · {connection.BaudRate} / 8N1");
         int received = 0;
         try
@@ -30,11 +29,12 @@ public partial class MainWindow
                 foreach (InstrumentModule module in modules)
                 {
                     token.ThrowIfCancellationRequested();
+                    string name = IsAs160 ? "Tigger 触发板" : module.Board.GetDisplayName();
                     try
                     {
                         F103AppIdentity app = await Task.Run(() => F103SerialProbe.ReadDownstreamApp(
                             connection.Port, module.Board, token, connection.BaudRate), token);
-                        F103DetectedDevice? previous = _downstream.GetValueOrDefault(module.Board)?.Device;
+                        F103DetectedDevice? previous = _downstream.GetValueOrDefault(module.Address)?.Device;
                         SetOperationDevice(new F103DetectedDevice(app.Board, app.NodeId, app.Uid, InBootloader: false,
                             BootInfo: previous is not null && previous.Uid == app.Uid ? previous.BootInfo : null,
                             AppVersion: app.AppVersion)
@@ -42,14 +42,14 @@ public partial class MainWindow
                             UsesAddressedFrames = true
                         }, viaHost: true, appStartAcknowledged: false);
                         received++;
-                        AddLog($"{app.Board.GetDisplayName()} · APP {app.AppVersion} · 节点 {app.NodeId} · UID {app.Uid}", "OK");
+                        AddLog($"{name} · APP {app.AppVersion} · 节点 {app.NodeId} · UID {app.Uid}", "OK");
                     }
                     catch (Exception error) when (IsSerialError(error))
                     {
-                        _downstream.Remove(module.Board);
-                        UpdateReportedAppVersion(module.Board, null);
+                        _downstream.Remove(module.Address);
+                        UpdateReportedAppVersion(module.Address, null);
                         RefreshActiveDevice();
-                        AddLog($"{module.Board.GetDisplayName()} · {error.Message}", "WARN");
+                        AddLog($"{name} · {error.Message}", "WARN");
                     }
                 }
             }
@@ -74,16 +74,16 @@ public partial class MainWindow
         }
     }
 
-    private void UpdateReportedAppVersion(BoardType board, Version? version)
+    private void UpdateReportedAppVersion(ushort address, Version? version)
     {
-        if (!IsF107Host)
+        if (!HasDownstream)
             return;
 
         string label = version?.ToString() ?? "—";
         for (int index = 0; index < _rows.Count; index++)
         {
             PlanRow row = _rows[index];
-            if (row.Module?.Board == board && row.AppVersionLabel != label)
+            if (row.Module?.Address == address && row.AppVersionLabel != label)
                 ReplaceRow(index, row with { AppVersionLabel = label });
         }
     }

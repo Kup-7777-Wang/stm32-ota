@@ -21,6 +21,10 @@ public static class ProductProfiles
             [new("107-02", "STM32F107", "串口", [])])),
         new("ic1000-eg", "IC1000-EG（串口直连）",
             new("ic1000-eluent", "STM32F107", "串口", [], Name: "IC1000-EG")),
+        new("ic1000-as160", "IC1000-AS160进样器",
+            new("ic1000-as160", "STM32F103", "串口",
+                [new("as160-tigger", "STM32F103", "CAN", [], Name: "Tigger 触发板")],
+                Name: "IC1000-AS160进样器"), ShowDirectRoutes: true),
         new("ic1000-host", "IC1000-主控板", new("ic1000-host", "STM32F107", "串口",
             [
                 new("ic1000-eluent", "STM32F107", "RS485", [], Name: "IC1000-EG"),

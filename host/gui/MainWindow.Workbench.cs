@@ -206,12 +206,12 @@ public partial class MainWindow
     private void RefreshFirmwareSummary()
     {
         RefreshUpgradeTarget();
-        if (IsF107Host)
+        if (HasDownstream)
         {
             var items = GetHostUpgradeItems();
             FirmwareSummary.Text = items.Count > 0
                 ? $"已选 {items.Count} 个 · {string.Join(" → ", items.Select(item => item.Name))}"
-                : _instrument is null ? "识别主控板后选择固件" : "为要升级的模块选择 BIN";
+                : _instrument is null ? $"识别{GatewayName}后选择固件" : "为要升级的模块选择 BIN";
             FirmwareSummary.ToolTip = items.Count > 0
                 ? string.Join("\n", items.Select(item => $"{item.Name} · {Path.GetFileName(item.Path)}"))
                 : null;
@@ -245,7 +245,7 @@ public partial class MainWindow
         ProductTopologyChoice? choice = ProfilePicker.SelectedItem as ProductTopologyChoice;
         F103DetectedDevice? device = row is null ? _device : DeviceFor(row);
 
-        TargetName.Text = IsDownstream(row) ? $"IC1000-{AddressedName(row)}"
+        TargetName.Text = IsDownstream(row) ? (IsAs160 ? AddressedName(row) : $"IC1000-{AddressedName(row)}")
             : _instrument?.Model ?? (device is not null ? device.Board.GetDisplayName() : choice?.Name) ?? "待识别";
         TargetChip.Text = row?.Chip ?? device?.BootInfo?.Chip.ToString() ?? choice?.Topology.Root.Chip ?? "—";
         TargetModule.Text = row?.Route ?? (device is not null ? $"{device.Board.GetDisplayName()} · {device.NodeId}" : "—");
@@ -304,11 +304,11 @@ public partial class MainWindow
         PlanRow? row = SelectedUpgradeRow;
         bool downstream = IsDownstream(row);
         F103DetectedDevice? device = downstream ? DeviceFor(row) : _device;
-        InstrumentTitle.Text = downstream ? $"IC1000-{AddressedName(row)}"
+        InstrumentTitle.Text = downstream ? (IsAs160 ? AddressedName(row) : $"IC1000-{AddressedName(row)}")
             : _instrument?.Model ?? device?.Board.GetDisplayName() ?? "未识别仪器";
         InstrumentDetails.Text = downstream
-            ? device is null ? "经主控板 RS485 · 待识别"
-                : $"底板 {(ushort)device.Board} · 节点 {device.NodeId} · 经主控板 RS485"
+            ? device is null ? $"经{GatewayName} {DownstreamLink} · 待识别"
+                : $"底板 {(ushort)device.Board} · 节点 {device.NodeId} · 经{GatewayName} {DownstreamLink}"
             : device is null ? "选择串口后自动识别。旧版 APP 运行时可按复位键。"
                 : $"底板 {(ushort)device.Board} · 模块 {device.NodeId}";
         if (!downstream && device is not null && _instrument is null)

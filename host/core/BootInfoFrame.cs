@@ -84,6 +84,8 @@ public static class BootInfoFrame
     internal const int AddressedHeaderSize = 7;
     internal const ushort PumpRelayNode = 103;
     internal const ushort EgNode = 108;
+    internal const ushort As160Node = 109;
+    internal const ushort TiggerNode = 110;
     private const byte ReplyFlag = 0x80;
     private const int HeaderSize = 7;
     private const int FrameOverhead = HeaderSize + 2;
@@ -127,7 +129,7 @@ public static class BootInfoFrame
             header[3] != (AddressedRequest | ReplyFlag) ||
             size is < FrameOverhead + 5 or > AddressedReplyLimit)
         {
-            throw new InvalidDataException("RS485 寻址应答的帧头或长度无效。");
+            throw new InvalidDataException("OTA 寻址应答的帧头或长度无效。");
         }
         return size;
     }
@@ -142,16 +144,16 @@ public static class BootInfoFrame
         if (payload[4] == 1 && payload.Length == 5)
             return [];
         if (payload[4] != 0)
-            throw new InvalidDataException($"RS485 寻址失败 · 状态 {payload[4]}。");
+            throw new InvalidDataException($"OTA 寻址失败 · 状态 {payload[4]}。");
         if (payload.Length != 5 + 2 * expectedReplySize)
-            throw new InvalidDataException("RS485 寻址应答的长度与预期不一致。");
+            throw new InvalidDataException("OTA 寻址应答的长度与预期不一致。");
         try
         {
             return Convert.FromHexString(System.Text.Encoding.ASCII.GetString(payload[5..]));
         }
         catch (FormatException error)
         {
-            throw new InvalidDataException("RS485 寻址应答的编码无效。", error);
+            throw new InvalidDataException("OTA 寻址应答的编码无效。", error);
         }
     }
 
@@ -369,9 +371,12 @@ public static class BootInfoFrame
         bool egLeaf = role == ModuleRole.F107Leaf && nodeId == EgNode &&
             payload.Length == BoardIdentityPayloadSize &&
             BinaryPrimitives.ReadUInt16LittleEndian(payload[IdentityPayloadSize..]) == (ushort)BoardType.Ic1000Generator;
+        bool as160Leaf = instrument == InstrumentType.Ic1000Host && nodeId is As160Node or TiggerNode &&
+            payload.Length == BoardIdentityPayloadSize &&
+            BinaryPrimitives.ReadUInt16LittleEndian(payload[IdentityPayloadSize..]) == (ushort)BoardType.Ic1000As160Sampler;
         bool supportedTarget = chip switch
         {
-            OtaChip.STM32F103 => instrument is (InstrumentType.F429Network or InstrumentType.F103Bench) &&
+            OtaChip.STM32F103 => (instrument is InstrumentType.F429Network or InstrumentType.F103Bench || as160Leaf) &&
                 role == ModuleRole.F103Leaf,
             OtaChip.STM32F107 => instrument == InstrumentType.Ic1000Host && (role == ModuleRole.F107Gateway || egLeaf),
             _ => false

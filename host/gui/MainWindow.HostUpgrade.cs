@@ -8,24 +8,21 @@ namespace Stm32Ota.Gui;
 
 public partial class MainWindow
 {
-    private sealed record HostUpgradeItem(int RowIndex, InstrumentModule Module, string Path)
-    {
-        public bool ViaHost => Module.Board != BoardType.Ic1000Host;
-        public string Name => Module.Board switch
-        {
-            BoardType.Ic1000Generator => "EG",
-            BoardType.Ic1000HighPressurePump => "高压泵",
-            _ => "主控板"
-        };
-    }
+    private sealed record HostUpgradeItem(int RowIndex, InstrumentModule Module, string Path, bool ViaHost, string Name);
 
     private IReadOnlyList<HostUpgradeItem> GetHostUpgradeItems()
     {
         var items = new List<HostUpgradeItem>();
         // Rows follow the topology's upgrade order, with the gateway last.
         for (int index = 0; index < _rows.Count; index++)
-            if (_rows[index] is { Module: InstrumentModule module, ImagePath: string path })
-                items.Add(new HostUpgradeItem(index, module, path));
+        {
+            PlanRow row = _rows[index];
+            if (row is { Module: InstrumentModule module, ImagePath: string path })
+            {
+                bool viaHost = IsDownstream(row);
+                items.Add(new HostUpgradeItem(index, module, path, viaHost, viaHost ? AddressedName(row) : GatewayName));
+            }
+        }
         return items;
     }
 
@@ -42,12 +39,12 @@ public partial class MainWindow
         });
         ResetUpgradeSummary();
         RefreshFirmwareSummary();
-        SetWorkflowStep(IsF107Host && GetHostUpgradeItems().Count > 0 ? 2 : 1);
+        SetWorkflowStep(HasDownstream && GetHostUpgradeItems().Count > 0 ? 2 : 1);
         UpdateSerialActions();
     }
 
     private static F103DeviceIdentity CaptureGatewayBootloader(SerialConnection connection,
-        F103DetectedDevice gateway, CancellationToken token)
+        F103DetectedDevice gateway, string gatewayName, CancellationToken token)
     {
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
         wait.CancelAfter(TimeSpan.FromSeconds(30));
@@ -58,19 +55,20 @@ public partial class MainWindow
         }
         catch (OperationCanceledException error) when (!token.IsCancellationRequested)
         {
-            throw new IOException("30 秒内未锁定主控板 Bootloader。请检查串口或复位主控板。", error);
+            throw new IOException($"30 秒内未锁定{gatewayName} Bootloader。请检查串口或复位{gatewayName}。", error);
         }
     }
 
     private async Task RunHostUpgrade()
     {
         if (_cancellation is not null || SelectedConnection is not SerialConnection connection ||
-            _device is not { Board: BoardType.Ic1000Host } gateway)
+            _device is not F103DetectedDevice gateway || DirectModule is null)
             return;
 
         var items = GetHostUpgradeItems();
         if (items.Count == 0)
             return;
+        string gatewayName = GatewayName;
 
         using var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
@@ -109,7 +107,7 @@ public partial class MainWindow
                 if (items[0].ViaHost)
                 {
                     active = items[0];
-                    var boot = await Task.Run(() => CaptureGatewayBootloader(connection, gateway, token), token);
+                    var boot = await Task.Run(() => CaptureGatewayBootloader(connection, gateway, gatewayName, token), token);
                     _bootloaderLocked = true;
                     UpdateReportedBootVersion(gateway.NodeId, boot.BootInfo);
                     SetOperationDevice(gateway with { BootInfo = boot.BootInfo, InBootloader = true, AppVersion = null },
@@ -181,7 +179,7 @@ public partial class MainWindow
             ElapsedLabel.Text = $"本次耗时 {clock.Elapsed.TotalSeconds:F1} s";
             if (!_closeWhenIdle)
                 HandshakeStatusText = _device?.InBootloader == true
-                    ? "主控板处于 Bootloader，可点击「启动主控板 APP」。"
+                    ? $"{gatewayName}处于 Bootloader，可点击「启动{gatewayName} APP」。"
                     : "一键升级已结束。";
             FinishOperation();
         }
@@ -228,14 +226,19 @@ public partial class MainWindow
             {
                 void ReportProgress(uint written, uint total) => progress.Report((written, total));
                 void AppAcknowledged() => launch.Report($"{stage} · RUN_APP 已应答，正在确认 APP");
+                if (!item.ViaHost)
+                    return F103SerialProbe.UpgradeImage(connection.Port, item.Module.Board, item.Path, true,
+                        ReportProgress, token, item.Module.Address, uid, AppAcknowledged, connection.BaudRate);
+
                 return item.Module.Board switch
                 {
                     BoardType.Ic1000Generator => F103SerialProbe.UpgradeEgViaHost(
                         connection.Port, item.Path, ReportProgress, token, uid, AppAcknowledged, connection.BaudRate),
                     BoardType.Ic1000HighPressurePump => F103SerialProbe.UpgradePumpViaHost(
                         connection.Port, item.Path, ReportProgress, token, uid, AppAcknowledged, connection.BaudRate),
-                    _ => F103SerialProbe.UpgradeImage(connection.Port, item.Module.Board, item.Path, true,
-                        ReportProgress, token, item.Module.Address, uid, AppAcknowledged, connection.BaudRate)
+                    BoardType.Ic1000As160Sampler => F103SerialProbe.UpgradeTiggerViaAs160(
+                        connection.Port, item.Path, ReportProgress, token, uid, AppAcknowledged, connection.BaudRate),
+                    _ => throw new InvalidDataException("未配置目标模块的透传升级入口。")
                 };
             }, token);
         }
