@@ -1,5 +1,26 @@
 # AS160 CAN 升级接口
 
+## AS160 通过 CAN 升级 Tigger
+
+将 PC 连接到 AS160 的 UART4，串口设为 115200 / 8N1。上位机使用「IC1000-AS160进样器」拓扑，触发板镜像分配给 Tigger 行。
+
+| 方向 | 协议 |
+| --- | --- |
+| PC → AS160 UART4 | OTA 寻址请求 0x18，底板 10、节点 110 |
+| AS160 → Tigger | 500 kbps CAN，29 位 ID 0x18DA6E6D，ISO-TP |
+| Tigger → AS160 | 500 kbps CAN，29 位 ID 0x18DA6D6E，ISO-TP |
+| AS160 UART4 → PC | Tigger 的 OTA 寻址应答 0x98 |
+
+AS160 Bootloader 0.9.2 支持该转发。它核对下游应答的目标、序号、命令及内外层 CRC 后将原始应答返回 PC。发给进样器自身的直连升级仍走 UART4。Tigger 的 RUN_APP 由 Tigger 执行，AS160 保持在 Bootloader。
+
+联调时先用上位机握手锁定 AS160 Bootloader，再在 Tigger 复位后的 5 秒内向 AS160 UART4 发送下列十六进制帧。预期 UART4 收到外层 0x98、底板 10、节点 110、状态 0，内层命令为 0x83。初测可只选择 Tigger 的 BIN。
+
+    A5 5A 01 18 01 16 00 0A 00 6E 00 41 35 35 41 30 31 30 33 30 31 30 30 30 30 42 31 31 37 0C A7
+
+若 Tigger APP 已启动且尚未实现 CAN OTA 握手，需要复位 Tigger 进入 Bootloader。升级后的 APP 回读也需要 Tigger APP 响应 0x16。
+
+## 通过 CAN 升级 AS160 本体
+
 PC 通过现有入口连接网关。网关将 AS160 的完整 OTA 寻址请求帧 `0x18` 作为 ISO-TP 数据发送，并把收到的 OTA 寻址应答 `0x98` 转回 PC。网关传送原始字节，保留 OTA 帧的地址、序号和校验。CAN 上的分帧、流控和重组由 ISO-TP 处理。
 
 | 项目 | 配置 |

@@ -4,7 +4,7 @@
 #define BOOT_TARGET_CHIP         0x0103U
 #define BOOT_TARGET_PROBE_REPLY  "IC1000_AS160_BOOT OK\r\n"
 #define BOOT_TARGET_SRAM_END     0x2000C000U
-#define BOOT_TARGET_VERSION_PATCH 1U
+#define BOOT_TARGET_VERSION_PATCH 2U
 
 #define BOOT_FLASH_DEVICE_KIB   256U
 #define BOOT_FLASH_START        0x08000000U
@@ -27,5 +27,11 @@
 /* ISO-TP normal physical addressing, gateway 0xF1 and AS160 node 0x6D. */
 #define BOOT_CAN_REQUEST_ID      0x18DA6DF1U
 #define BOOT_CAN_REPLY_ID        0x18DAF16DU
+
+/* Forward the UART4 OTA envelope for Tigger (board 10, node 110). */
+#define BOOT_CAN_RELAY_BOARD     BOOT_BOARD_IC1000_AS160_SAMPLER
+#define BOOT_CAN_RELAY_NODE      110U
+#define BOOT_CAN_RELAY_TX_ID     0x18DA6E6DU
+#define BOOT_CAN_RELAY_RX_ID     0x18DA6D6EU
 
 #endif
