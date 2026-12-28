@@ -3,6 +3,8 @@
 #include <string.h>
 #include "can.h"
 #include "cmsis_os.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include "ota_route.h"
 
 #define CAN_FRAME_BYTES      8U
@@ -12,6 +14,11 @@
 #define CAN_REPLY_TIMEOUT    3000U
 #define CAN_RX_STMIN         2U
 #define CAN_RX_FIFO_DEPTH    3U
+#define CAN_PACE_CLOCK_HZ    500000U
+#define CAN_PACE_TICKS_MS    (CAN_PACE_CLOCK_HZ / 1000U)
+#define CAN_EVENT_TX         (1U << 0)
+#define CAN_EVENT_PACE       (1U << 1)
+#define CAN_TX_COMPLETE_MASK (CAN_TSR_RQCP0 | CAN_TSR_RQCP1 | CAN_TSR_RQCP2)
 
 enum {
     CAN_TP_SINGLE = 0x00U,
@@ -39,6 +46,73 @@ static BootCanLink local_link;
 #ifdef BOOT_CAN_RELAY_TX_ID
 static BootCanLink downstream_link;
 #endif
+/* The BootService task is the sole owner of both links and the pacing timer. */
+static TaskHandle_t can_task;
+static volatile uint32_t tx_complete_mask;
+static volatile HAL_StatusTypeDef tx_result;
+
+static void notify_can_task(uint32_t event)
+{
+    BaseType_t wake = pdFALSE;
+    xTaskNotifyFromISR(can_task, event, eSetBits, &wake);
+    portYIELD_FROM_ISR(wake);
+}
+
+void USB_HP_CAN1_TX_IRQHandler(void)
+{
+    uint32_t status = hcan.Instance->TSR;
+    uint32_t completed = status & CAN_TX_COMPLETE_MASK;
+    uint32_t expected_mailbox = tx_complete_mask;
+
+    /* Writing RQCP clears TXOK as well, so use the snapshot above. */
+    hcan.Instance->TSR = completed;
+    if ((completed & expected_mailbox) != 0U) {
+        tx_result = (status & (expected_mailbox << 1U)) != 0U ? HAL_OK : HAL_ERROR;
+        tx_complete_mask = 0U;
+        notify_can_task(CAN_EVENT_TX);
+    }
+}
+
+void TIM6_IRQHandler(void)
+{
+    if ((TIM6->SR & TIM_SR_UIF) != 0U && (TIM6->DIER & TIM_DIER_UIE) != 0U) {
+        TIM6->SR = 0U;
+        TIM6->DIER = 0U;
+        notify_can_task(CAN_EVENT_PACE);
+    }
+}
+
+static HAL_StatusTypeDef start_can_interrupts(void)
+{
+    RCC_ClkInitTypeDef clocks;
+    uint32_t flash_latency;
+    uint32_t timer_clock = HAL_RCC_GetPCLK1Freq();
+
+    HAL_RCC_GetClockConfig(&clocks, &flash_latency);
+    if (clocks.APB1CLKDivider != RCC_HCLK_DIV1) {
+        timer_clock *= 2U;
+    }
+    if (timer_clock < CAN_PACE_CLOCK_HZ || (timer_clock % CAN_PACE_CLOCK_HZ) != 0U) {
+        return HAL_ERROR;
+    }
+
+    __HAL_RCC_TIM6_CLK_ENABLE();
+    TIM6->DIER = 0U;
+    /* 2 us per count allows the full 127 ms STmin range in 16 bits. */
+    TIM6->CR1 = TIM_CR1_OPM | TIM_CR1_URS;
+    TIM6->PSC = timer_clock / CAN_PACE_CLOCK_HZ - 1U;
+    TIM6->EGR = TIM_EGR_UG;
+    TIM6->SR = 0U;
+
+    can_task = xTaskGetCurrentTaskHandle();
+    HAL_NVIC_SetPriority(TIM6_IRQn, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY, 0U);
+    HAL_NVIC_ClearPendingIRQ(TIM6_IRQn);
+    HAL_NVIC_EnableIRQ(TIM6_IRQn);
+    HAL_NVIC_SetPriority(USB_HP_CAN1_TX_IRQn, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY, 0U);
+    HAL_NVIC_ClearPendingIRQ(USB_HP_CAN1_TX_IRQn);
+    HAL_NVIC_EnableIRQ(USB_HP_CAN1_TX_IRQn);
+    return HAL_CAN_ActivateNotification(&hcan, CAN_IT_TX_MAILBOX_EMPTY);
+}
 
 static void configure_link(BootCanLink *link, uint32_t rx_id, uint32_t tx_id, uint32_t fifo, uint32_t bank)
 {
@@ -70,7 +144,7 @@ void BootCan_Start(uint32_t request_id, uint32_t reply_id)
 #ifdef BOOT_CAN_RELAY_TX_ID
     configure_link(&downstream_link, BOOT_CAN_RELAY_RX_ID, BOOT_CAN_RELAY_TX_ID, CAN_RX_FIFO1, 1U);
 #endif
-    if (HAL_CAN_Start(&hcan) != HAL_OK) {
+    if (HAL_CAN_Start(&hcan) != HAL_OK || start_can_interrupts() != HAL_OK) {
         local_link.active = 0U;
 #ifdef BOOT_CAN_RELAY_TX_ID
         downstream_link.active = 0U;
@@ -113,16 +187,20 @@ static uint32_t remaining_time(uint32_t start, uint32_t timeout_ms)
     return elapsed < timeout_ms ? timeout_ms - elapsed : 0U;
 }
 
+static uint8_t wait_event(uint32_t event, uint32_t timeout_ms)
+{
+    uint32_t events;
+    /* One extra RTOS tick covers rounding of the timeout, not the send interval. */
+    return xTaskNotifyWait(0U, UINT32_MAX, &events, pdMS_TO_TICKS(timeout_ms) + 1U) == pdTRUE &&
+           (events & event) != 0U;
+}
+
 static HAL_StatusTypeDef send_frame(const BootCanLink *link, uint8_t data[CAN_FRAME_BYTES],
                                    uint8_t size, uint32_t timeout_ms)
 {
-    static const uint32_t complete[] = {CAN_FLAG_RQCP0, CAN_FLAG_RQCP1, CAN_FLAG_RQCP2};
-    static const uint32_t success[] = {CAN_FLAG_TXOK0, CAN_FLAG_TXOK1, CAN_FLAG_TXOK2};
     CAN_TxHeaderTypeDef header = {0};
     HAL_StatusTypeDef status;
     uint32_t mailbox;
-    uint32_t start;
-    unsigned index;
 
     if (timeout_ms == 0U) {
         return HAL_TIMEOUT;
@@ -131,23 +209,57 @@ static HAL_StatusTypeDef send_frame(const BootCanLink *link, uint8_t data[CAN_FR
     header.IDE = CAN_ID_EXT;
     header.RTR = CAN_RTR_DATA;
     header.DLC = size;
+
+    /* A completion can arrive immediately after TXRQ. Arm its mailbox before
+       the ISR can run and discard any notification left by a timed-out send. */
+    (void)xTaskNotifyWait(0U, UINT32_MAX, 0, 0U);
+    taskENTER_CRITICAL();
     status = HAL_CAN_AddTxMessage(&hcan, &header, data, &mailbox);
+    if (status == HAL_OK) {
+        tx_complete_mask = mailbox == CAN_TX_MAILBOX0 ? CAN_TSR_RQCP0 :
+                           (mailbox == CAN_TX_MAILBOX1 ? CAN_TSR_RQCP1 : CAN_TSR_RQCP2);
+    }
+    taskEXIT_CRITICAL();
     if (status != HAL_OK) {
         return status;
     }
-
-    index = mailbox == CAN_TX_MAILBOX0 ? 0U : (mailbox == CAN_TX_MAILBOX1 ? 1U : 2U);
-    start = HAL_GetTick();
-    while (HAL_CAN_IsTxMessagePending(&hcan, mailbox) != 0U) {
-        if (HAL_GetTick() - start >= timeout_ms || HAL_GetTick() - start >= CAN_SEGMENT_TIMEOUT) {
-            (void)HAL_CAN_AbortTxRequest(&hcan, mailbox);
-            return HAL_TIMEOUT;
-        }
-        osDelay(1U);
+    if (wait_event(CAN_EVENT_TX, timeout_ms < CAN_SEGMENT_TIMEOUT ? timeout_ms : CAN_SEGMENT_TIMEOUT)) {
+        return tx_result;
     }
-    status = __HAL_CAN_GET_FLAG(&hcan, success[index]) ? HAL_OK : HAL_ERROR;
-    __HAL_CAN_CLEAR_FLAG(&hcan, complete[index]);
-    return status;
+
+    taskENTER_CRITICAL();
+    tx_complete_mask = 0U;
+    (void)HAL_CAN_AbortTxRequest(&hcan, mailbox);
+    taskEXIT_CRITICAL();
+    return HAL_TIMEOUT;
+}
+
+static HAL_StatusTypeDef wait_separation(uint32_t ticks, uint32_t timeout_ms)
+{
+    if (ticks == 0U) {
+        return HAL_OK;
+    }
+    if (timeout_ms * CAN_PACE_TICKS_MS <= ticks) {
+        return HAL_TIMEOUT;
+    }
+
+    (void)xTaskNotifyWait(0U, UINT32_MAX, 0, 0U);
+    TIM6->ARR = ticks - 1U;
+    TIM6->EGR = TIM_EGR_UG;
+    TIM6->SR = 0U;
+    TIM6->DIER = TIM_DIER_UIE;
+    SET_BIT(TIM6->CR1, TIM_CR1_CEN);
+    if (wait_event(CAN_EVENT_PACE, timeout_ms)) {
+        return HAL_OK;
+    }
+
+    taskENTER_CRITICAL();
+    TIM6->DIER = 0U;
+    CLEAR_BIT(TIM6->CR1, TIM_CR1_CEN);
+    TIM6->SR = 0U;
+    HAL_NVIC_ClearPendingIRQ(TIM6_IRQn);
+    taskEXIT_CRITICAL();
+    return HAL_TIMEOUT;
 }
 
 static uint16_t read_packet(BootCanLink *link, const uint8_t **packet, uint32_t flow_timeout_ms)
@@ -228,7 +340,7 @@ static uint16_t read_packet(BootCanLink *link, const uint8_t **packet, uint32_t 
     return link->received;
 }
 
-static HAL_StatusTypeDef wait_flow_control(BootCanLink *link, uint8_t *block_size, uint8_t *separation_ms,
+static HAL_StatusTypeDef wait_flow_control(BootCanLink *link, uint8_t *block_size, uint32_t *separation_ticks,
                                            uint32_t tx_start, uint32_t timeout_ms)
 {
     uint32_t start = HAL_GetTick();
@@ -241,10 +353,11 @@ static HAL_StatusTypeDef wait_flow_control(BootCanLink *link, uint8_t *block_siz
                 uint8_t timing = data[2];
                 *block_size = data[1];
                 if (timing <= 0x7FU) {
-                    *separation_ms = timing;
+                    *separation_ticks = timing * CAN_PACE_TICKS_MS;
+                } else if (timing >= 0xF1U && timing <= 0xF9U) {
+                    *separation_ticks = (timing - 0xF0U) * (CAN_PACE_TICKS_MS / 10U);
                 } else {
-                    /* Round sub-millisecond values up to the RTOS time base. */
-                    *separation_ms = timing >= 0xF1U && timing <= 0xF9U ? 1U : 127U;
+                    *separation_ticks = 127U * CAN_PACE_TICKS_MS;
                 }
                 return HAL_OK;
             }
@@ -267,7 +380,7 @@ static HAL_StatusTypeDef send_packet(BootCanLink *link, const uint8_t *packet,
     uint16_t offset;
     uint8_t sequence = 1U;
     uint8_t remaining_in_block = 0U;
-    uint8_t separation_ms = 0U;
+    uint32_t separation_ticks = 0U;
     uint32_t start = HAL_GetTick();
     HAL_StatusTypeDef status;
 
@@ -290,7 +403,7 @@ static HAL_StatusTypeDef send_packet(BootCanLink *link, const uint8_t *packet,
     for (offset = CAN_FIRST_BYTES; offset < size;) {
         uint16_t count = size - offset;
         if (remaining_in_block == 0U) {
-            status = wait_flow_control(link, &remaining_in_block, &separation_ms, start, timeout_ms);
+            status = wait_flow_control(link, &remaining_in_block, &separation_ticks, start, timeout_ms);
             if (status != HAL_OK) {
                 return status;
             }
@@ -299,11 +412,9 @@ static HAL_StatusTypeDef send_packet(BootCanLink *link, const uint8_t *packet,
                 remaining_in_block = 255U;
             }
         }
-        if (separation_ms != 0U) {
-            if (remaining_time(start, timeout_ms) <= separation_ms) {
-                return HAL_TIMEOUT;
-            }
-            osDelay(separation_ms + 1U);
+        status = wait_separation(separation_ticks, remaining_time(start, timeout_ms));
+        if (status != HAL_OK) {
+            return status;
         }
         if (count > CAN_FOLLOWING_BYTES) {
             count = CAN_FOLLOWING_BYTES;
