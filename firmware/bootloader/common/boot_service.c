@@ -12,11 +12,18 @@
 #if defined(BOOT_SERIAL_ROUTE_LINK) || defined(BOOT_CAN_REQUEST_ID)
 #include "ota_route.h"
 
+#if defined(BOOT_SERIAL_ROUTE_LINK) || defined(BOOT_CAN_RELAY_TX_ID)
+typedef struct {
+  uint16_t count;
+  uint8_t bytes[OTA_ROUTE_REQUEST_SIZE(BOOT_INFO_MAX_REQUEST_SIZE)];
+} BootRouteReceiver;
+#endif
+
 #ifdef BOOT_SERIAL_ROUTE_LINK
-static OtaRouteReceiver route_rx;
+static BootRouteReceiver route_rx;
 #endif
 #ifdef BOOT_CAN_RELAY_TX_ID
-static OtaRouteReceiver pc_route_rx;
+static BootRouteReceiver pc_route_rx;
 #endif
 static uint8_t route_inner[BOOT_INFO_MAX_REQUEST_SIZE];
 static uint8_t route_reply[OTA_ROUTE_REPLY_MAX];
@@ -151,7 +158,7 @@ static uint16_t handle_addressed_request(BootInfoReceiver *receiver, BootInfoSes
 #endif
 
 #if defined(BOOT_SERIAL_ROUTE_LINK) || defined(BOOT_CAN_RELAY_TX_ID)
-static uint16_t receive_routed_link(OtaRouteReceiver *route, BootInfoReceiver *receiver, BootInfoSession *session,
+static uint16_t receive_routed_link(BootRouteReceiver *route, BootInfoReceiver *receiver, BootInfoSession *session,
                                    const BootDeviceIdentity *device, uint8_t byte,
                                    uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE], const uint8_t **response)
 {
@@ -166,7 +173,7 @@ static uint16_t receive_routed_link(OtaRouteReceiver *route, BootInfoReceiver *r
   {
     return BootInfo_ReceiveByte(receiver, session, byte, device, reply);
   }
-  size = OtaRoute_ReceiveByte(route, byte);
+  size = OtaRoute_ReceiveByteInto(route->bytes, sizeof(route->bytes), &route->count, byte);
   if (size == 0U)
   {
     return 0U;
@@ -257,7 +264,7 @@ void BootService_Run(void)
       const uint8_t *response = reply;
       BootSerialReadResult result;
 #if defined(BOOT_SERIAL_ROUTE_LINK) || defined(BOOT_CAN_RELAY_TX_ID)
-      OtaRouteReceiver *route = 0;
+      BootRouteReceiver *route = 0;
 #ifdef BOOT_SERIAL_ROUTE_LINK
       if (link == BOOT_SERIAL_ROUTE_LINK)
       {

@@ -13,7 +13,8 @@
 #define OTA_ROUTE_OVERHEAD      9U
 #define OTA_ROUTE_INNER_MAX     145U
 #define OTA_ROUTE_APP_MAX       37U
-#define OTA_ROUTE_FRAME_MAX     (OTA_ROUTE_OVERHEAD + 4U + 2U * OTA_ROUTE_INNER_MAX)
+#define OTA_ROUTE_REQUEST_SIZE(inner_size) (OTA_ROUTE_OVERHEAD + 4U + 2U * (inner_size))
+#define OTA_ROUTE_FRAME_MAX     OTA_ROUTE_REQUEST_SIZE(OTA_ROUTE_INNER_MAX)
 #define OTA_ROUTE_REPLY_MAX     (OTA_ROUTE_OVERHEAD + 5U + 2U * OTA_ROUTE_APP_MAX)
 
 typedef enum {
@@ -35,6 +36,8 @@ typedef struct {
 
 /* Returns the size of a complete CRC-checked frame, including ordinary OTA frames. */
 uint16_t OtaRoute_ReceiveByte(OtaRouteReceiver *receiver, uint8_t byte);
+/* Same decoder with caller-owned frame storage. Initialize count to zero. */
+uint16_t OtaRoute_ReceiveByteInto(uint8_t *frame, uint16_t capacity, uint16_t *count, uint8_t byte);
 uint16_t OtaRoute_UnwrapRequest(const uint8_t *frame, uint16_t size, uint16_t board, uint16_t node,
                                uint8_t *inner, uint16_t capacity);
 uint16_t OtaRoute_WrapReply(uint16_t board, uint16_t node, uint8_t sequence, OtaRouteStatus status,

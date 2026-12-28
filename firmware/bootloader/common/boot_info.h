@@ -54,7 +54,7 @@ typedef struct {
 
 typedef struct {
     uint8_t bytes[BOOT_INFO_MAX_REQUEST_SIZE];
-    uint8_t count;
+    uint16_t count;
     uint8_t run_requested;
     uint8_t allow_text_probe;
 } BootInfoReceiver;

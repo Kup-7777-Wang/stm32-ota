@@ -2,8 +2,11 @@
 #define BOOT_UPGRADE_H
 
 #include <stdint.h>
+#include "boot_target.h"
 
+#ifndef BOOT_UPGRADE_BLOCK_SIZE
 #define BOOT_UPGRADE_BLOCK_SIZE 128U
+#endif
 
 typedef enum {
     BOOT_UPGRADE_OK = 0,

@@ -34,31 +34,40 @@ static uint8_t valid_frame(const uint8_t *frame, uint16_t size)
 
 uint16_t OtaRoute_ReceiveByte(OtaRouteReceiver *receiver, uint8_t byte)
 {
+    return OtaRoute_ReceiveByteInto(receiver->bytes, sizeof(receiver->bytes), &receiver->count, byte);
+}
+
+uint16_t OtaRoute_ReceiveByteInto(uint8_t *frame, uint16_t capacity, uint16_t *count, uint8_t byte)
+{
     uint16_t payload_size;
     uint16_t size;
 
-    if (receiver->count == 0U && byte != 0xA5U) {
+    if (capacity < OTA_ROUTE_OVERHEAD || *count >= capacity) {
+        *count = 0U;
         return 0U;
     }
-    if (receiver->count == 1U && byte != 0x5AU) {
-        receiver->count = byte == 0xA5U ? 1U : 0U;
+    if (*count == 0U && byte != 0xA5U) {
         return 0U;
     }
-    receiver->bytes[receiver->count++] = byte;
-    if (receiver->count < OTA_ROUTE_HEADER_SIZE) {
+    if (*count == 1U && byte != 0x5AU) {
+        *count = byte == 0xA5U ? 1U : 0U;
         return 0U;
     }
-    payload_size = read_u16(receiver->bytes + 5U);
-    if (payload_size > OTA_ROUTE_FRAME_MAX - OTA_ROUTE_OVERHEAD) {
-        receiver->count = 0U;
+    frame[(*count)++] = byte;
+    if (*count < OTA_ROUTE_HEADER_SIZE) {
+        return 0U;
+    }
+    payload_size = read_u16(frame + 5U);
+    if (payload_size > capacity - OTA_ROUTE_OVERHEAD) {
+        *count = 0U;
         return 0U;
     }
     size = OTA_ROUTE_OVERHEAD + payload_size;
-    if (receiver->count < size) {
+    if (*count < size) {
         return 0U;
     }
-    receiver->count = 0U;
-    return valid_frame(receiver->bytes, size) ? size : 0U;
+    *count = 0U;
+    return valid_frame(frame, size) ? size : 0U;
 }
 
 static int hex_digit(uint8_t byte)

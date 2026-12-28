@@ -1,6 +1,7 @@
 #include "boot_can.h"
 
 #include <string.h>
+#include "boot_info.h"
 #include "can.h"
 #include "cmsis_os.h"
 #include "FreeRTOS.h"
@@ -19,6 +20,7 @@
 #define CAN_EVENT_TX         (1U << 0)
 #define CAN_EVENT_PACE       (1U << 1)
 #define CAN_TX_COMPLETE_MASK (CAN_TSR_RQCP0 | CAN_TSR_RQCP1 | CAN_TSR_RQCP2)
+#define CAN_PACKET_MAX       OTA_ROUTE_REQUEST_SIZE(BOOT_INFO_MAX_REQUEST_SIZE)
 
 enum {
     CAN_TP_SINGLE = 0x00U,
@@ -39,7 +41,7 @@ typedef struct {
     uint16_t received;
     uint8_t next_sequence;
     uint32_t last_rx;
-    uint8_t packet[OTA_ROUTE_FRAME_MAX];
+    uint8_t packet[CAN_PACKET_MAX];
 } BootCanLink;
 
 static BootCanLink local_link;
@@ -384,7 +386,7 @@ static HAL_StatusTypeDef send_packet(BootCanLink *link, const uint8_t *packet,
     uint32_t start = HAL_GetTick();
     HAL_StatusTypeDef status;
 
-    if (link->active == 0U || size == 0U || size > OTA_ROUTE_FRAME_MAX) {
+    if (link->active == 0U || size == 0U || size > CAN_PACKET_MAX) {
         return HAL_ERROR;
     }
     if (size <= CAN_FOLLOWING_BYTES) {
