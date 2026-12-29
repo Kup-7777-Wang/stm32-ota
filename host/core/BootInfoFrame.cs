@@ -84,6 +84,7 @@ public static class BootInfoFrame
     internal const int AddressedHeaderSize = 7;
     internal const ushort PumpRelayNode = 103;
     internal const ushort EgNode = 108;
+    internal const ushort MainNode = 107;
     internal const ushort As160Node = 109;
     internal const ushort TiggerNode = 110;
     private const byte ReplyFlag = 0x80;
@@ -104,6 +105,7 @@ public static class BootInfoFrame
     public const int AppIdentityReplySize = BoardIdentityReplySize;
     public const int EnterBootloaderReplySize = FrameOverhead + 1;
     public const int TransferBlockSize = 128;
+    internal const int ExtendedTransferBlockSize = 512;
 
     public static byte[] CreateRequest(byte sequence) => CreateRequest(InfoRequest, sequence);
 
@@ -257,8 +259,8 @@ public static class BootInfoFrame
 
     public static byte[] CreateImageDataRequest(byte sequence, uint token, uint offset, ReadOnlySpan<byte> data)
     {
-        if (data.Length is < 1 or > TransferBlockSize)
-            throw new ArgumentException("DATA 数据长度必须介于 1 和 128 字节之间。", nameof(data));
+        if (data.Length is < 1 or > ExtendedTransferBlockSize)
+            throw new ArgumentException($"DATA 数据长度必须介于 1 和 {ExtendedTransferBlockSize} 字节之间。", nameof(data));
 
         Span<byte> payload = stackalloc byte[8 + data.Length];
         BinaryPrimitives.WriteUInt32LittleEndian(payload, token);

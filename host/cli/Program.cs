@@ -214,6 +214,7 @@ static int RunAddressedOta(string port, string? image, bool egDirect = false)
             ? F103SerialProbe.UpgradeEgRs485(port, image, ReportProgress, cancellation.Token)
             : F103SerialProbe.UpgradePumpViaHost(port, image, ReportProgress, cancellation.Token);
         Console.WriteLine($"Flash 回读校验通过 · 镜像 {result.Image.Size:N0} 字节 · CRC32 {result.Image.Crc32:X8}");
+        Console.WriteLine($"DATA 块上限 {result.DataBlockSize} 字节");
         if (result.AppLaunch is F103AppLaunchResult launch)
         {
             Console.WriteLine(launch.Summary);
@@ -259,6 +260,7 @@ static int WriteImage(string port, BoardType board, string imagePath, ushort? ex
 
         Console.WriteLine($"Flash 回读校验通过 · 模块 {result.Device.NodeId} · 底板 {board.GetDisplayName()}");
         Console.WriteLine($"镜像 {result.Image.Size:N0} 字节 · CRC32 {result.Image.Crc32:X8}");
+        Console.WriteLine($"DATA 块上限 {result.DataBlockSize} 字节");
         return 0;
     }
     catch (OperationCanceledException)

@@ -71,6 +71,8 @@ public partial class MainWindow
         finally
         {
             FinishOperation();
+            if (!_closeWhenIdle)
+                MatchLibrary();
         }
     }
 

@@ -6,8 +6,12 @@
     <ApplicationIcon>Assets\Stm32Ota.ico</ApplicationIcon>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <OtaInternalTest Condition="'$(OtaInternalTest)' == '' and !Exists('FirmwarePublic.pem')">true</OtaInternalTest>
+    <DefineConstants Condition="'$(OtaInternalTest)' == 'true'">$(DefineConstants);OTA_INTERNAL_TEST</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Condition="'$(OtaInternalTest)' == 'true'" Include="FirmwareTestPublic.pem" LogicalName="FirmwarePublic.pem" />
+    <EmbeddedResource Condition="'$(OtaInternalTest)' != 'true'" Include="FirmwarePublic.pem" LogicalName="FirmwarePublic.pem" />
     <Resource Include="Assets\Stm32Ota.ico" />
     <ProjectReference Include="../core/Stm32Ota.Core.csproj" />
   </ItemGroup>

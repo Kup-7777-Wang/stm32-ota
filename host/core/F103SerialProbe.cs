@@ -17,6 +17,7 @@ public static class F103SerialProbe
     public const int EgRs485BaudRate = 9600;
 
     private const int ReadTimeoutMs = 2000;
+    private const int WriteTimeoutMs = 1000;
     private const int FlashOperationTimeoutMs = 20000;
     private const int BootloaderWaitMs = 30000;
     private const int BootloaderPollMs = 300;
@@ -25,6 +26,12 @@ public static class F103SerialProbe
     private const uint ImageCapacity = 0x2F800;
     private static readonly Version FirstWritableBootloader = new(0, 6, 0);
     private static readonly Version FirstRunnableBootloader = new(0, 7, 0);
+    private static readonly Version FirstMainExtendedTransferBootloader = new(0, 9, 4);
+    private static readonly Version FirstPumpExtendedTransferBootloader = new(0, 9, 2);
+    private static readonly Version FirstEgExtendedTransferBootloader = new(0, 9, 1);
+    private static readonly Version FirstAs160ExtendedTransferBootloader = new(0, 9, 4);
+    private static readonly Version FirstTiggerExtendedTransferBootloader = new(0, 9, 2);
+    private static readonly RouteAddress MainAddress = new(BoardType.Ic1000Host, BootInfoFrame.MainNode);
     private static readonly RouteAddress PumpAddress = new(BoardType.Ic1000HighPressurePump, BootInfoFrame.PumpRelayNode);
     private static readonly RouteAddress EgAddress = new(BoardType.Ic1000Generator, BootInfoFrame.EgNode);
     private static readonly RouteAddress As160Address = new(BoardType.Ic1000As160Sampler, BootInfoFrame.As160Node);
@@ -247,14 +254,16 @@ public static class F103SerialProbe
         int baudRate = DefaultBaudRate) =>
         WriteImage(portName, PumpAddress.Board, path, progress, cancellationToken,
             waitForBootloader: true, runAfterWrite: true, expectedNode: PumpAddress.Node,
-            expectedUid: expectedUid, appAcknowledged: appAcknowledged, baudRate: baudRate, route: PumpAddress);
+            expectedUid: expectedUid, appAcknowledged: appAcknowledged, baudRate: baudRate,
+            route: PumpAddress, gateway: MainAddress);
 
     public static F103ImageCheckResult UpgradeTiggerViaAs160(string portName, string path, Action<uint, uint> progress,
         CancellationToken cancellationToken, string? expectedUid = null, Action? appAcknowledged = null,
         int baudRate = DefaultBaudRate) =>
         WriteImage(portName, TiggerAddress.Board, path, progress, cancellationToken,
             waitForBootloader: true, runAfterWrite: true, expectedNode: TiggerAddress.Node,
-            expectedUid: expectedUid, appAcknowledged: appAcknowledged, baudRate: baudRate, route: TiggerAddress);
+            expectedUid: expectedUid, appAcknowledged: appAcknowledged, baudRate: baudRate,
+            route: TiggerAddress, gateway: As160Address);
 
     public static F103ImageCheckResult UpgradeEgDirect(string portName, string path, int baudRate,
         Action<uint, uint> progress, CancellationToken cancellationToken,
@@ -278,19 +287,22 @@ public static class F103SerialProbe
     public static F103ImageCheckResult UpgradeEgViaHost(string portName, string path, Action<uint, uint> progress,
         CancellationToken cancellationToken, string? expectedUid = null, Action? appAcknowledged = null,
         int baudRate = DefaultBaudRate) =>
-        UpgradeEg(portName, path, baudRate, EgAddress, progress, cancellationToken, expectedUid, appAcknowledged);
+        UpgradeEg(portName, path, baudRate, EgAddress, progress, cancellationToken, expectedUid, appAcknowledged,
+            gateway: MainAddress);
 
     private static F103ImageCheckResult UpgradeEg(string portName, string path, int baudRate, RouteAddress? route,
-        Action<uint, uint> progress, CancellationToken cancellationToken, string? expectedUid, Action? appAcknowledged) =>
+        Action<uint, uint> progress, CancellationToken cancellationToken, string? expectedUid, Action? appAcknowledged,
+        RouteAddress? gateway = null) =>
         WriteImage(portName, EgAddress.Board, path, progress, cancellationToken,
             waitForBootloader: true, runAfterWrite: true, expectedNode: EgAddress.Node,
             expectedUid: expectedUid, appAcknowledged: appAcknowledged, baudRate: baudRate,
-            route: route, chipOverride: OtaChip.STM32F107);
+            route: route, chipOverride: OtaChip.STM32F107, gateway: gateway);
 
     private static F103ImageCheckResult WriteImage(string portName, BoardType expectedBoard, string path,
         Action<uint, uint> progress, CancellationToken cancellationToken, bool waitForBootloader, bool runAfterWrite,
         ushort? expectedNode = null, string? expectedUid = null, Action? appAcknowledged = null,
-        int baudRate = DefaultBaudRate, RouteAddress? route = null, OtaChip? chipOverride = null)
+        int baudRate = DefaultBaudRate, RouteAddress? route = null, OtaChip? chipOverride = null,
+        RouteAddress? gateway = null)
     {
         ValidateBoard(expectedBoard);
         OtaChip chip = chipOverride ?? ChipForBoard(expectedBoard);
@@ -315,6 +327,8 @@ public static class F103SerialProbe
             if (runAfterWrite)
                 ValidateRunSupport(verified.Device);
 
+            int blockSize = SelectTransferBlockSize(port, verified.Device, gateway, cancellationToken);
+            verified = verified with { DataBlockSize = blockSize };
             uint token = (uint)Random.Shared.NextInt64(1, (long)uint.MaxValue + 1);
             byte sequence = (byte)Random.Shared.Next(256);
             cancellationToken.ThrowIfCancellationRequested();
@@ -333,7 +347,7 @@ public static class F103SerialProbe
                 progress(0, image.Size);
                 for (int offset = 0; offset < data.Length;)
                 {
-                    int count = Math.Min(BootInfoFrame.TransferBlockSize, data.Length - offset);
+                    int count = Math.Min(blockSize, data.Length - offset);
                     byte[] block = BootInfoFrame.CreateImageDataRequest(sequence, token, (uint)offset,
                         data.AsSpan(offset, count));
 
@@ -386,6 +400,45 @@ public static class F103SerialProbe
         }, route);
     }
 
+    private static int SelectTransferBlockSize(OtaSerialPort port, F103DeviceIdentity target,
+        RouteAddress? gateway, CancellationToken cancellationToken)
+    {
+        if (!SupportsExtendedTransfer(target))
+            return BootInfoFrame.TransferBlockSize;
+        if (gateway is not RouteAddress entry)
+            return BootInfoFrame.ExtendedTransferBlockSize;
+
+        // The gateway must also accept a 512-byte DATA block inside the routing envelope.
+        cancellationToken.ThrowIfCancellationRequested();
+        RouteAddress? route = port.Address;
+        port.Address = null;
+        try
+        {
+            F103DeviceIdentity? gatewayBoot = ProbeBootIdentity(port, ChipForBoard(entry.Board));
+            return gatewayBoot is not null && gatewayBoot.Board == entry.Board &&
+                gatewayBoot.NodeId == entry.Node && SupportsExtendedTransfer(gatewayBoot)
+                ? BootInfoFrame.ExtendedTransferBlockSize : BootInfoFrame.TransferBlockSize;
+        }
+        finally
+        {
+            port.Address = route;
+        }
+    }
+
+    private static bool SupportsExtendedTransfer(F103DeviceIdentity device)
+    {
+        Version? minVersion = (device.Board, device.NodeId) switch
+        {
+            (BoardType.Ic1000Host, BootInfoFrame.MainNode) => FirstMainExtendedTransferBootloader,
+            (BoardType.Ic1000HighPressurePump, BootInfoFrame.PumpRelayNode) => FirstPumpExtendedTransferBootloader,
+            (BoardType.Ic1000Generator, BootInfoFrame.EgNode) => FirstEgExtendedTransferBootloader,
+            (BoardType.Ic1000As160Sampler, BootInfoFrame.As160Node) => FirstAs160ExtendedTransferBootloader,
+            (BoardType.Ic1000As160Sampler, BootInfoFrame.TiggerNode) => FirstTiggerExtendedTransferBootloader,
+            _ => null
+        };
+        return minVersion is not null && device.BootInfo.BootloaderVersion >= minVersion;
+    }
+
     private static uint Transfer(SerialPort port, byte[] request, byte sequence, uint token,
         ImageTransferCommand command, int timeoutMs, CancellationToken cancellationToken)
     {
@@ -433,7 +486,7 @@ public static class F103SerialProbe
     private static OtaChip ChipForBoard(BoardType board) =>
         board is BoardType.Ic1000Host or BoardType.Ic1000Generator ? OtaChip.STM32F107 : OtaChip.STM32F103;
 
-    private static void ValidateVectors(ReadOnlySpan<byte> data, OtaChip chip)
+    internal static void ValidateVectors(ReadOnlySpan<byte> data, OtaChip chip)
     {
         if ((uint)data.Length > ImageCapacity)
             throw new InvalidDataException($"镜像超过 {chip} APP 分区容量 {ImageCapacity:N0} 字节。");
@@ -668,8 +721,11 @@ public static class F103SerialProbe
         int incomingSize = address.HasValue ? BootInfoFrame.AddressedReplyLimit : replySize;
         if (port.BaudRate < DefaultBaudRate)
         {
-            // A slow PC link adds time for both frames, including any routing envelope.
-            timeoutMs += (int)Math.Ceiling((outgoing.Length + incomingSize) * 10000.0 / port.BaudRate);
+            // Include the time to transmit both frames at the selected baud rate.
+            double millisecondsPerByte = 10000.0 / port.BaudRate;
+            int sendTimeMs = (int)Math.Ceiling(outgoing.Length * millisecondsPerByte);
+            port.WriteTimeout = WriteTimeoutMs + sendTimeMs;
+            timeoutMs += sendTimeMs + (int)Math.Ceiling(incomingSize * millisecondsPerByte);
         }
         port.Write(outgoing, 0, outgoing.Length);
 
@@ -722,7 +778,7 @@ public static class F103SerialProbe
         using var port = new OtaSerialPort(portName, baudRate, route);
         port.Handshake = Handshake.None;
         port.ReadTimeout = ReadTimeoutMs;
-        port.WriteTimeout = 1000;
+        port.WriteTimeout = WriteTimeoutMs;
         port.NewLine = "\r\n";
 
         try

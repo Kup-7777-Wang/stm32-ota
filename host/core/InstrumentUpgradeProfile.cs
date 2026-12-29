@@ -1,6 +1,11 @@
 namespace Stm32Ota.Core;
 
-public sealed record InstrumentModule(string NodeId, ushort Address, BoardType Board, string FirmwareName);
+public sealed record InstrumentModule(string NodeId, ushort Address, BoardType Board, string FirmwareName)
+{
+    public bool AcceptsFileName(string name) =>
+        name.Equals(FirmwareName, StringComparison.OrdinalIgnoreCase) ||
+        (Address == BootInfoFrame.TiggerNode && name.Equals("AS160-Tigger.bin", StringComparison.OrdinalIgnoreCase));
+}
 
 public sealed record InstrumentUpgradeStep(UpgradeStep Step, InstrumentModule Module);
 
@@ -25,7 +30,7 @@ public sealed class InstrumentUpgradeProfile
         ProductProfiles.All.Single(profile => profile.Id == "ic1000-as160"),
         [
             new("ic1000-as160", BootInfoFrame.As160Node, BoardType.Ic1000As160Sampler, "IC1000-AS160.bin"),
-            new("as160-tigger", BootInfoFrame.TiggerNode, BoardType.Ic1000As160Sampler, "AS160-Tigger.bin")
+            new("as160-tigger", BootInfoFrame.TiggerNode, BoardType.Ic1000As160Sampler, "IC1000-AS160-Tigger.bin")
         ]);
 
     private static readonly InstrumentUpgradeProfile Ic1000Host = new(
@@ -66,6 +71,8 @@ public sealed class InstrumentUpgradeProfile
         foreach (InstrumentUpgradeStep step in Steps)
         {
             string path = Path.Combine(folder, step.Module.FirmwareName);
+            if (!File.Exists(path) && step.Module.Address == BootInfoFrame.TiggerNode)
+                path = Path.Combine(folder, "AS160-Tigger.bin");
             if (File.Exists(path))
                 paths.Add(step.Module.NodeId, path);
         }

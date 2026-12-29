@@ -15,7 +15,7 @@ AS160 Bootloader 0.9.2 支持该转发。它核对下游应答的目标、序号
 
 AS160 Bootloader 0.9.3 和 Tigger Bootloader 0.9.1 使用 CAN 发送完成中断唤醒升级任务，并用 TIM6 按对端的 STmin 定时发送连续帧。CAN ID、500 kbps 波特率、ISO-TP 流控和 OTA 寻址帧格式沿用现有配置。
 
-AS160 Bootloader 0.9.4 和 Tigger Bootloader 0.9.2 支持每个 `DATA (0x12)` 请求携带最多 512 字节固件数据，也接受原有的 128 字节块。一个满块是 529 字节 OTA 内帧，寻址封装后是 1071 字节 ISO-TP 数据。当前上位机仍以 128 字节发送。
+AS160 Bootloader 0.9.4 和 Tigger Bootloader 0.9.2 支持每个 `DATA (0x12)` 请求携带最多 512 字节固件数据，也接受原有的 128 字节块。一个满块是 529 字节 OTA 内帧，寻址封装后是 1071 字节 ISO-TP 数据。上位机按两端 Bootloader 版本选择块大小，见[上位机升级说明](../../../host/README.md#as160-与-tigger-升级)。
 
 联调时先用上位机握手锁定 AS160 Bootloader，再在 Tigger 复位后的 5 秒内向 AS160 UART4 发送下列十六进制帧。预期 UART4 收到外层 0x98、底板 10、节点 110、状态 0，内层命令为 0x83。初测可只选择 Tigger 的 BIN。
 

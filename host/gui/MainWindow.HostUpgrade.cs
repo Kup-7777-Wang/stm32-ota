@@ -33,9 +33,10 @@ public partial class MainWindow
             !_rowIndexes.TryGetValue(module.NodeId, out int index) || !ReferenceEquals(row, _rows[index]))
             return;
 
+        _manualChoices.Add(module.Address);
         ReplaceRow(index, row with
         {
-            ImagePath = null, Status = "待执行", Message = string.Empty, Percent = 0, TargetVersion = null
+            ImagePath = null, LibrarySource = null, Status = "待执行", Message = string.Empty, Percent = 0, TargetVersion = null
         });
         ResetUpgradeSummary();
         RefreshFirmwareSummary();
@@ -254,6 +255,7 @@ public partial class MainWindow
             _bootloaderLocked = false;
         return new SerialOutcome(
             $"{stage} · Flash 回读校验通过 · {confirmed.Summary}\n" +
-            $"镜像 {result.Image.Size:N0} 字节 · CRC32 {result.Image.Crc32:X8}", confirmed, result.Device.BootInfo);
+            $"镜像 {result.Image.Size:N0} 字节 · CRC32 {result.Image.Crc32:X8} · DATA 块上限 {result.DataBlockSize} 字节",
+            confirmed, result.Device.BootInfo);
     }
 }

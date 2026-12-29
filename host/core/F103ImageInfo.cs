@@ -41,6 +41,7 @@ public sealed record F103ImageInfo(uint Size, uint Crc32)
 public sealed record F103ImageCheckResult(F103DeviceIdentity Device, F103ImageInfo Image, uint Capacity)
 {
     public F103AppLaunchResult? AppLaunch { get; init; }
+    public int? DataBlockSize { get; init; }
 
     public override string ToString() =>
         $"升级预检通过 · {Device}\n" +

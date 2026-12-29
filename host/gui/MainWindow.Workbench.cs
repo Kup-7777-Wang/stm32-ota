@@ -71,8 +71,16 @@ public partial class MainWindow
 
         foreach (Button button in new[] { WorkbenchNav, ModulesNav, LogsNav })
         {
-            button.Background = button == selected ? (Brush)FindResource("Accent") : Brushes.Transparent;
-            button.Foreground = button == selected ? Brushes.White : Brushes.AliceBlue;
+            if (button == selected)
+            {
+                button.Background = ThemeBrush("Accent");
+                button.Foreground = ThemeBrush("Surface");
+            }
+            else
+            {
+                button.ClearValue(Control.BackgroundProperty);
+                button.ClearValue(Control.ForegroundProperty);
+            }
         }
 
         if (selected == WorkbenchNav)
@@ -108,13 +116,16 @@ public partial class MainWindow
             int number = index + 1;
             bool done = number < activeStep || completed;
             bool active = number == activeStep && !done;
-            if (active && failed)
-                return new WorkflowStage(number, label, "#FCE9E7", "#DC2626", "#FFFFFF", "#A72020");
-            return new WorkflowStage(number, label,
-                done ? "#EAF6EE" : active ? "#E9F1FF" : "#F2F5F9",
-                done ? "#15803D" : active ? "#0866E8" : "#DCE5F0",
-                done || active ? "#FFFFFF" : "#4C6281",
-                done ? "#196839" : active ? "#174EAF" : "#53647D");
+            StatusColors colors = (done, active, failed) switch
+            {
+                (true, _, _) => StatusColors.Succeeded,
+                (_, true, true) => StatusColors.Failed,
+                (_, true, false) => StatusColors.Active,
+                _ => StatusColors.Waiting
+            };
+            return new WorkflowStage(number, label, colors.Surface,
+                done || active ? colors.Progress : ThemeBrush("Line"),
+                done || active ? ThemeBrush("Surface") : colors.Ink, colors.Ink);
         }).ToArray();
     }
 
@@ -211,7 +222,9 @@ public partial class MainWindow
             var items = GetHostUpgradeItems();
             FirmwareSummary.Text = items.Count > 0
                 ? $"已选 {items.Count} 个 · {string.Join(" → ", items.Select(item => item.Name))}"
-                : _instrument is null ? $"识别{GatewayName}后选择固件" : "为要升级的模块选择 BIN";
+                : _instrument is null ? $"识别{GatewayName}后选择固件"
+                : _rows.All(r => r.Status is "无需升级" or "已运行") ? "当前模块均无需更新"
+                : "可从固件库选用，也可选择 BIN";
             FirmwareSummary.ToolTip = items.Count > 0
                 ? string.Join("\n", items.Select(item => $"{item.Name} · {Path.GetFileName(item.Path)}"))
                 : null;
@@ -228,7 +241,10 @@ public partial class MainWindow
         }
 
         FirmwareSummary.ToolTip = null;
-        FirmwareSummary.Text = modules.Length == 0 ? "识别仪器后选择固件" : target?.Module is InstrumentModule module
+        FirmwareSummary.Text = modules.Length == 0 ? "识别仪器后选择固件"
+            : target?.Status == "无需升级" ? target.Message
+            : target?.Status == "已运行" ? target.FirmwareLabel
+            : target?.Module is InstrumentModule module
             ? $"待选择 {module.FirmwareName}"
             : $"已分配 {modules.Count(row => row.ImagePath is not null)} / {modules.Length} 个固件";
     }
@@ -319,23 +335,23 @@ public partial class MainWindow
 
     private void RefreshConnectionStatus(F103DetectedDevice? device)
     {
-        ConnectionBadge.Background = device is null ? (Brush)FindResource("Soft") : Brushes.Honeydew;
-        PortStatus.Foreground = device is null ? (Brush)FindResource("Muted") : Brushes.DarkGreen;
+        ConnectionBadge.Background = device is null ? ThemeBrush("Soft") : StatusColors.Succeeded.Surface;
+        PortStatus.Foreground = device is null ? ThemeBrush("Muted") : StatusColors.Succeeded.Ink;
         if (PortPicker.SelectedItem is string port)
             PortStatus.Text = device is null ? $"待识别 · {port}" : $"已识别 · {port}";
     }
 
     private void AddLog(string message, string level = "INFO")
     {
-        string brush = level switch
+        Brush levelInk = level switch
         {
-            "OK" => "#8AE3A2",
-            "WARN" => "#F0CD76",
-            "ERROR" => "#FF9C93",
-            _ => "#83BDFF"
+            "OK" => StatusColors.Succeeded.Ink,
+            "WARN" => StatusColors.Attention.Ink,
+            "ERROR" => StatusColors.Failed.Ink,
+            _ => StatusColors.Active.Ink
         };
         foreach (string line in message.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            _logLines.Add(new LogLine(DateTime.Now.ToString("HH:mm:ss.fff"), level, line, brush));
+            _logLines.Add(new LogLine(DateTime.Now.ToString("HH:mm:ss.fff"), level, line, levelInk));
         while (_logLines.Count > 400)
             _logLines.RemoveAt(0);
         ScrollLog();
@@ -371,33 +387,27 @@ public partial class MainWindow
         }
     }
 
-    private sealed record WorkflowStage(int Number, string Label, string Surface, string Chip, string ChipText, string Ink);
+    private static Brush ThemeBrush(string name) => (Brush)Application.Current.FindResource(name);
+
+    private sealed record WorkflowStage(int Number, string Label, Brush Surface, Brush Chip, Brush ChipText, Brush Ink);
     private sealed record DetailLine(string Label, string Value);
-    private sealed record LogLine(string Time, string Level, string Message, string Brush);
+    private sealed record LogLine(string Time, string Level, string Message, Brush LevelInk);
 
     private sealed record StatusColors(Brush Ink, Brush Surface, Brush Progress)
     {
-        private static readonly Brush Blue = Freeze("#0866E8");
-        private static readonly StatusColors Waiting = new(Freeze("#586A80"), Freeze("#E8EEF5"), Blue);
-        private static readonly StatusColors Active = new(Freeze("#1557AA"), Freeze("#E6F0FF"), Blue);
-        private static readonly StatusColors Succeeded = new(Freeze("#15803D"), Freeze("#DEF4E5"), Freeze("#15803D"));
-        private static readonly StatusColors Failed = new(Freeze("#B42323"), Freeze("#FCE9E7"), Freeze("#DC2626"));
-        private static readonly StatusColors Attention = new(Freeze("#965A10"), Freeze("#FFF0D8"), Freeze("#C38326"));
+        public static readonly StatusColors Waiting = new(ThemeBrush("StateIdleInk"), ThemeBrush("StateIdleFill"), ThemeBrush("Accent"));
+        public static readonly StatusColors Active = new(ThemeBrush("AccentDark"), ThemeBrush("StateActiveFill"), ThemeBrush("Accent"));
+        public static readonly StatusColors Succeeded = new(ThemeBrush("StateSuccessInk"), ThemeBrush("StateSuccessFill"), ThemeBrush("StateSuccessAccent"));
+        public static readonly StatusColors Failed = new(ThemeBrush("StateErrorInk"), ThemeBrush("StateErrorFill"), ThemeBrush("StateErrorInk"));
+        public static readonly StatusColors Attention = new(ThemeBrush("StateWarningInk"), ThemeBrush("StateWarningFill"), ThemeBrush("StateWarningAccent"));
 
         public static StatusColors For(string status) => status switch
         {
-            "升级成功" or "成功" or "已运行" => Succeeded,
+            "升级成功" or "成功" or "已运行" or "无需升级" => Succeeded,
             "升级失败" or "失败" => Failed,
             "升级中" or "进行中" or "写入中" or "校验中" => Active,
             "已写入" or "待确认" or "已取消" or "暂缓" => Attention,
             _ => Waiting
         };
-
-        private static Brush Freeze(string hex)
-        {
-            var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-            brush.Freeze();
-            return brush;
-        }
     }
 }

@@ -34,9 +34,17 @@ public partial class MainWindow : Window
     private bool _replacingRow;
     private bool _closeWhenIdle;
 
-    public MainWindow()
+    internal MainWindow(FirmwareLibrary library, bool importOnly)
     {
+        _library = library;
         InitializeComponent();
+        if (importOnly)
+            AutoDetectCheck.IsChecked = false;
+#if OTA_INTERNAL_TEST
+        Title = App.Channel;
+        ProductSubtitle.Text = "内部联调 · 示例固件仅供测试板使用";
+        ProductSubtitle.Foreground = ThemeBrush("StateWarningInk");
+#endif
         InitializeWorkbench();
         PlanGrid.ItemsSource = _rows;
         BaudRatePicker.ItemsSource = new[] { 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600 };
@@ -172,7 +180,7 @@ public partial class MainWindow : Window
                 _handshakeCancellation is not null)
                 return;
 
-            if (!IsEgDirect && !_bootloaderLocked && _device is F103DetectedDevice device &&
+            if (!IsEgDirect && !_bootloaderLocked && DirectRow?.LibrarySource is null && _device is F103DetectedDevice device &&
                 DirectRowIndex >= 0 && PlanGrid.SelectedIndex == DirectRowIndex)
             {
                 _ = CaptureSelectedTarget(connection, device);
@@ -260,6 +268,8 @@ public partial class MainWindow : Window
             {
                 _handshakeCancellation = null;
                 CancelButton.IsEnabled = false;
+                if (_device is not null)
+                    ScheduleLibraryScan();
             }
         }
     }
@@ -336,6 +346,7 @@ public partial class MainWindow : Window
 
         if (!sameDevice)
         {
+            _manualChoices.Clear();
             _downstream.Clear();
             if (HasDownstream && ProfilePicker.SelectedItem is ProductTopologyChoice choice)
             {
@@ -372,7 +383,10 @@ public partial class MainWindow : Window
             UpdateReportedBootVersion(device.NodeId, info);
         }
         if (device is not null)
+        {
             UpdateReportedAppVersion(device.NodeId, device.AppVersion);
+            MatchLibrary();
+        }
         NodeCount.Text = $"{_rows.Count} 个模块";
         RefreshFirmwareSummary();
         RefreshActiveDevice();
@@ -485,9 +499,10 @@ public partial class MainWindow : Window
         if (!_rowIndexes.TryGetValue(module.NodeId, out int index) || _rows[index].Module != module)
             return;
 
+        _manualChoices.Add(module.Address);
         ReplaceRow(index, _rows[index] with
         {
-            ImagePath = dialog.FileName, Status = "待执行", Message = string.Empty, Percent = 0, TargetVersion = null
+            ImagePath = dialog.FileName, LibrarySource = null, Status = "待执行", Message = string.Empty, Percent = 0, TargetVersion = null
         });
         PlanGrid.SelectedIndex = index;
         ProbeStatusText = $"已选择 {Path.GetFileName(dialog.FileName)}";
@@ -512,9 +527,11 @@ public partial class MainWindow : Window
         IReadOnlyDictionary<string, string> files = instrument.FindFirmwareFiles(dialog.FolderName);
         foreach (InstrumentUpgradeStep step in instrument.Steps)
         {
+            _manualChoices.Add(step.Module.Address);
             int index = _rowIndexes[step.Module.NodeId];
             ReplaceRow(index, _rows[index] with
             {
+                LibrarySource = null,
                 ImagePath = files.GetValueOrDefault(step.Module.NodeId),
                 Status = "待执行",
                 Message = string.Empty,
@@ -572,14 +589,11 @@ public partial class MainWindow : Window
         }, canCancel: true, suppressHandshakeAfter: true);
     }
 
-    private async void OnWriteImage(object sender, RoutedEventArgs e) => await RunUpgrade(runAfterWrite: false);
+    private async void OnWriteImage(object sender, RoutedEventArgs e) => await GuardLibraryWrite(false);
 
     private async void OnUpgradeImage(object sender, RoutedEventArgs e)
     {
-        if (HasDownstream)
-            await RunHostUpgrade();
-        else
-            await RunUpgrade(runAfterWrite: true);
+        await GuardLibraryWrite(true);
     }
 
     private Task RunUpgrade(bool runAfterWrite)
@@ -602,7 +616,7 @@ public partial class MainWindow : Window
                     progress, token, module.Address, device.Uid, acknowledged, connection.BaudRate);
             string next = result.AppLaunch?.Summary ?? "可点击「启动 APP」。";
             return new SerialOutcome($"Flash 回读校验通过 · {next}\n{result.Device}\n" +
-                $"镜像 {result.Image.Size:N0} 字节 · CRC32 {result.Image.Crc32:X8}",
+                $"镜像 {result.Image.Size:N0} 字节 · CRC32 {result.Image.Crc32:X8} · DATA 块上限 {result.DataBlockSize} 字节",
                 result.AppLaunch, result.Device.BootInfo);
         }, canCancel: true, isUpgrade: true, suppressHandshakeAfter: true);
     }
@@ -898,6 +912,8 @@ public partial class MainWindow : Window
 
     private void BeginOperation(CancellationTokenSource cancellation, bool canCancel)
     {
+        LibraryPopup.IsOpen = false;
+        ImportPackageButton.IsEnabled = LibraryButton.IsEnabled = false;
         AdvancedPopup.IsOpen = false;
         _cancellation = cancellation;
         ProfilePicker.IsEnabled = SerialPortPanel.IsEnabled = F103ProbePanel.IsEnabled = false;
@@ -921,6 +937,9 @@ public partial class MainWindow : Window
         AutoDetectCheck.IsEnabled = true;
         PlanGrid.IsEnabled = true;
         CancelButton.IsEnabled = false;
+        ImportPackageButton.IsEnabled = LibraryButton.IsEnabled = true;
+        if (_libraryRefreshPending)
+            Dispatcher.InvokeAsync(OnLibraryChanged);
         UpdateSerialActions();
     }
 
@@ -1034,15 +1053,18 @@ public partial class MainWindow : Window
 
     private sealed record PlanRow(int Number, string Route, string Chip, string Link, string Status, string Message,
         InstrumentModule? Module = null, string? ImagePath = null, string VersionLabel = "—", int Percent = 0,
-        Version? TargetVersion = null, string AppVersionLabel = "—")
+        Version? TargetVersion = null, string AppVersionLabel = "—", LibraryFirmware? LibrarySource = null)
     {
         public string ProgressLabel => $"{Percent}%";
         public bool CanSelectFirmware => Module is not null;
         public System.Windows.Media.Brush StatusInk => StatusColors.For(Status).Ink;
         public System.Windows.Media.Brush StatusSurface => StatusColors.For(Status).Surface;
         public System.Windows.Media.Brush ProgressInk => StatusColors.For(Status).Progress;
-        public string FirmwareLabel => ImagePath is string path ? Path.GetFileName(path)
+        public string FirmwareLabel => LibrarySource is { } source ? $"v{source.Version} · {Path.GetFileName(source.Path)}"
+            : ImagePath is string path ? Path.GetFileName(path)
+            : Status == "无需升级" ? "无需升级"
+            : Status == "已运行" && TargetVersion is not null ? $"已更新至 {TargetVersion}"
             : Module is not null ? $"请选择 {Module.FirmwareName}" : "—";
-        public string FirmwareTooltip => ImagePath ?? (Module is not null ? FirmwareLabel : Message);
+        public string FirmwareTooltip => ImagePath ?? (Message.Length > 0 ? Message : FirmwareLabel);
     }
 }

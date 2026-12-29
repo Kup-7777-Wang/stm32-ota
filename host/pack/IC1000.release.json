@@ -1,0 +1,7 @@
+[
+  {"board": 9, "node":107, "version":"1.0.1", "appVersion":"0.0.1", "path":"../../bin/IC1000/IC1000-HOST.bin"},
+  {"board":11, "node":108, "version":"1.0.1", "appVersion":"2.2.0", "path":"../../bin/IC1000/IC1000-EG.bin"},
+  {"board":16, "node":103, "version":"1.0.1", "appVersion":"1.2.0", "path":"../../bin/IC1000/IC1000-PUMP.bin"},
+  {"board":10, "node":109, "version":"1.0.1", "appVersion":"1.2.0", "path":"../../bin/IC1000/IC1000-AS160.bin"},
+  {"board":10, "node":110, "version":"1.0.1", "appVersion":"1.2.0", "path":"../../bin/IC1000/IC1000-AS160-Tigger.bin"}
+]
