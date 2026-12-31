@@ -13,13 +13,17 @@ typedef enum {
     BOOT_APP_BAD_RANGE = 16,
     BOOT_APP_BAD_CRC = 17,
     BOOT_APP_BAD_VECTORS = 18,
-    BOOT_APP_FLASH_ERROR = 19
+    BOOT_APP_FLASH_ERROR = 19,
+    BOOT_APP_EMPTY = 20 /* APP_STATUS only: no record and entire APP partition erased. */
 } BootAppStatus;
 
 /* Validates the committed record, the image range, the vector table and the
  * full-image CRC32. info receives the record values when the record itself is
  * valid; otherwise it is cleared. */
 BootAppStatus BootApp_Validate(BootRecordInfo *info);
+
+/* Read-only. Never changes the boot request, upgrade session or Flash. */
+BootAppStatus BootApp_Query(BootRecordInfo *info);
 
 /* One-shot boot request. The request lives in an RTC backup register, so it
  * survives exactly one software reset and is cleared as soon as it is read. */

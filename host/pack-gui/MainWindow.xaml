@@ -1,0 +1,200 @@
+<Window x:Class="Stm32Ota.Pack.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="STM32 OTA  ·  固件打包工具" Icon="Assets/Stm32Ota.ico"
+        Width="1080" Height="720" MinWidth="860" MinHeight="550" WindowStartupLocation="CenterScreen"
+        FontFamily="Microsoft YaHei UI" FontSize="13" Foreground="{StaticResource Ink}"
+        Background="{StaticResource Workspace}" UseLayoutRounding="True"
+        AllowDrop="True" PreviewDragOver="OnDragOver" PreviewDrop="OnDrop">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="{StaticResource AccentDark}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+            <Setter Property="Background" Value="{StaticResource Surface}"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="14,0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="ButtonFace" BorderThickness="1" CornerRadius="6"
+                                Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ButtonFace" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                <Setter TargetName="ButtonFace" Property="Opacity" Value="0.84"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="ButtonFace" Property="Opacity" Value="0.65"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="ButtonFace" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="Height" Value="31"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="MaxLength" Value="11"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Padding" Value="8,0"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+            <Setter Property="Background" Value="{StaticResource Alternate}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Field" CornerRadius="5" BorderThickness="1"
+                                BorderBrush="{TemplateBinding BorderBrush}" Background="{TemplateBinding Background}">
+                            <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Field" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                <Setter TargetName="Field" Property="Background" Value="White"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Field" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="Border" x:Key="Card">
+            <Setter Property="Background" Value="{StaticResource Surface}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="11"/>
+            <Setter Property="Padding" Value="18,14"/>
+        </Style>
+        <Style TargetType="TextBlock" x:Key="Title">
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="TextBlock" x:Key="Secondary">
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+    </Window.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Background="{StaticResource Workspace}">
+        <StackPanel Margin="24,14,24,8" MinWidth="912">
+            <DockPanel Margin="0,0,0,16">
+                <Button DockPanel.Dock="Right" Click="VerifyPackage">校验已有包</Button>
+                <Border x:Name="KeyBadge" DockPanel.Dock="Right" Padding="12,6" CornerRadius="16"
+                        VerticalAlignment="Center" Margin="0,0,14,0">
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse Width="7" Height="7" Fill="{Binding Foreground, ElementName=KeyState}" Margin="0,0,7,0"/>
+                        <TextBlock x:Name="KeyState" FontWeight="SemiBold"/>
+                    </StackPanel>
+                </Border>
+                <Border Background="{StaticResource Accent}" CornerRadius="11" Width="46" Height="46" Margin="0,0,13,0">
+                    <Path Data="M13,1 L25,7.5 25,20 13,26 1,20 1,7.5 Z M1,7.5 L13,14 25,7.5 M13,14 L13,26 M7,4.25 L19,10.75 19,15"
+                          Stroke="White" StrokeThickness="1.8" StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <StackPanel>
+                    <TextBlock Text="固件打包工具" FontSize="23" FontWeight="Bold"/>
+                    <TextBlock Text="STM32 OTA   /   IC1000 系列" Style="{StaticResource Secondary}"/>
+                </StackPanel>
+            </DockPanel>
+            <Border Style="{StaticResource Card}">
+                <DockPanel>
+                    <TextBlock Text="固件来源" Style="{StaticResource Title}" Margin="0,0,16,0"/>
+                    <Button DockPanel.Dock="Right" Click="AddFiles" Margin="8,0,0,0">添加 BIN</Button>
+                    <Button DockPanel.Dock="Right" Click="ChooseFolder" Margin="8,0,0,0">选择目录</Button>
+                    <Button DockPanel.Dock="Right" Click="RefreshFiles" Margin="10,0,0,0">重新扫描</Button>
+                    <Border Background="{StaticResource Alternate}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="6" Padding="11,0">
+                        <DockPanel>
+                            <Path Stroke="{StaticResource Accent}" StrokeThickness="1.5" StrokeLineJoin="Round" Margin="0,0,10,0" VerticalAlignment="Center"
+                                  Data="M1,1 H7 L9,4 H17 V14 H1 Z M1,6 H17"/>
+                            <TextBlock x:Name="SourceText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                        </DockPanel>
+                    </Border>
+                </DockPanel>
+            </Border>
+            <Border Style="{StaticResource Card}" Margin="0,12">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,11">
+                        <TextBlock Text="模块与固件" Style="{StaticResource Title}"/>
+                        <TextBlock x:Name="SelectionText" Style="{StaticResource Secondary}" Margin="14,0,0,0"/>
+                        <Button HorizontalAlignment="Right" Click="SelectChanged" Height="29" Padding="11,0"
+                                ToolTip="按文件内容与各模块上次发布的固件比较">仅选有变化的模块</Button>
+                    </DockPanel>
+                    <Border Background="{StaticResource Soft}" CornerRadius="6,6,0,0" Height="34" TextBlock.Foreground="{StaticResource Muted}">
+                        <Grid VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="44"/><ColumnDefinition Width="1.05*"/><ColumnDefinition Width="1.75*"/>
+                                <ColumnDefinition Width="90"/><ColumnDefinition Width="110"/><ColumnDefinition Width="118"/><ColumnDefinition Width="104"/>
+                            </Grid.ColumnDefinitions>
+                            <CheckBox x:Name="All" HorizontalAlignment="Center" VerticalAlignment="Center" Click="SelectAll" ToolTip="全选或取消全选"/>
+                            <TextBlock Grid.Column="1" Text="模块"/>
+                            <TextBlock Grid.Column="2" Text="固件文件"/>
+                            <TextBlock Grid.Column="3" Text="大小"/>
+                            <TextBlock Grid.Column="4" Text="CRC32"/>
+                            <TextBlock Grid.Column="5" Text="APP 版本"/>
+                            <TextBlock Grid.Column="6" Text="状态" HorizontalAlignment="Center"/>
+                        </Grid>
+                    </Border>
+                    <ItemsControl x:Name="Rows">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border BorderThickness="0,0,0,1" BorderBrush="{StaticResource Line}" Height="52">
+                                    <Grid VerticalAlignment="Center">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="44"/><ColumnDefinition Width="1.05*"/><ColumnDefinition Width="1.75*"/>
+                                            <ColumnDefinition Width="90"/><ColumnDefinition Width="110"/><ColumnDefinition Width="118"/><ColumnDefinition Width="104"/>
+                                        </Grid.ColumnDefinitions>
+                                        <CheckBox IsChecked="{Binding Selected}" IsEnabled="{Binding Available}" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="{Binding Name}"/>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
+                                            <TextBlock Text="{Binding Identity}" Foreground="{StaticResource Muted}" FontSize="11" Margin="0,1,0,0"/>
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="2" Text="{Binding FileName}" ToolTip="{Binding FullPath}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="3" Text="{Binding SizeText}" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="4" Text="{Binding Crc}" FontFamily="Consolas" FontSize="14" VerticalAlignment="Center"/>
+                                        <TextBox Grid.Column="5" Margin="0,0,18,0" Text="{Binding VersionText,UpdateSourceTrigger=PropertyChanged}"
+                                                 ToolTip="{Binding Hint}" IsEnabled="{Binding Selected}" IsReadOnly="{Binding HasManifest}"/>
+                                        <Border Grid.Column="6" Background="{Binding StateFill}" Padding="10,4" CornerRadius="6"
+                                                HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="{Binding Hint}">
+                                            <TextBlock Text="{Binding State}" Foreground="{Binding StateInk}" FontSize="12" FontWeight="SemiBold"/>
+                                        </Border>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Style="{StaticResource Secondary}" Margin="0,11,0,0" Text="可拖入目录或多个 BIN。APP 版本请填写板子启动后实际回报的版本，文件内容改变后需重新确认。"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Card}">
+                <DockPanel>
+                    <Button x:Name="Generate" DockPanel.Dock="Right" Margin="14,0,0,0" Click="CreatePackage"
+                            Background="{StaticResource Accent}" BorderBrush="{StaticResource Accent}" Foreground="White"
+                            Height="42" Padding="23,0" FontSize="15">生成固件包</Button>
+                    <StackPanel Margin="0,0,20,0" Width="138">
+                        <TextBlock Text="发布版本" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                        <TextBox x:Name="Release" TextChanged="OnReleaseChanged"/>
+                    </StackPanel>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="OutputName" FontWeight="SemiBold" FontSize="15"/>
+                        <TextBlock x:Name="ReleaseHint" Margin="0,5,0,0" Style="{StaticResource Secondary}"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+            <DockPanel Margin="3,10,0,0">
+                <Button x:Name="ShowFolder" DockPanel.Dock="Right" Visibility="Collapsed" Height="28" Click="RevealPackage">打开输出目录</Button>
+                <TextBlock x:Name="Message" Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
+            </DockPanel>
+        </StackPanel>
+    </ScrollViewer>
+</Window>

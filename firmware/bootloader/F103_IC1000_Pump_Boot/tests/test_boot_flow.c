@@ -1,5 +1,5 @@
 /*
- * Host-side tests for the F103 Bootloader image record and RUN_APP logic.
+ * Host-side tests for the STM32F1 Bootloader image record, RUN_APP and APP_STATUS.
  *
  * The real boot_flash.c / boot_record.c / boot_upgrade.c / boot_app.c /
  * boot_info.c modules are compiled against a simulated 256 KiB Flash that is
@@ -16,6 +16,8 @@
 #include "boot_app.h"
 #include "boot_info.h"
 #include "boot_board_identity.h"
+#include "ota_route.h"
+#include "stm32f1xx_hal.h"
 
 #define TOKEN_A      0xA1B2C3D4U
 #define TOKEN_B      0xA1B2C3D5U
@@ -92,7 +94,7 @@ static void build_image(uint8_t *image, uint32_t size, uint32_t sp, uint32_t res
 
 static BootUpgradeImage image_meta(const uint8_t *image, uint32_t size, uint32_t token)
 {
-    BootUpgradeImage meta;
+    BootUpgradeImage meta = {0};
 
     meta.token = token;
     meta.size = size;
@@ -105,7 +107,7 @@ static BootUpgradeImage image_meta(const uint8_t *image, uint32_t size, uint32_t
 static BootUpgradeStatus send_all(BootUpgradeSession *session, uint32_t token,
                                   const uint8_t *image, uint32_t size)
 {
-    uint32_t offset = 0U;
+    uint32_t offset = session->offset;
     uint32_t count;
     BootUpgradeStatus status;
 
@@ -190,6 +192,8 @@ static void test_normal_commit(void)
     check(session.offset == 0U, "duplicate BEGIN keeps offset 0");
 
     check(BootUpgrade_Data(&session, TOKEN_A, 0U, image, 128U) == BOOT_UPGRADE_OK, "first DATA block");
+    check(BootUpgrade_Data(&session, TOKEN_A, 0U, image, 128U) == BOOT_UPGRADE_OK &&
+          session.offset == 128U, "duplicate DATA confirms existing bytes without advancing");
     check(BootUpgrade_Data(&session, TOKEN_A, 128U, image + 128U, 128U) == BOOT_UPGRADE_OK, "second DATA block");
 
     check(BootUpgrade_Begin(&session, &meta) == BOOT_UPGRADE_OK, "duplicate BEGIN mid-transfer accepted");
@@ -270,7 +274,7 @@ static void test_record_corruption(void)
     info.image_size = IMAGE_SIZE;
     info.image_crc32 = crc32_iso(image, IMAGE_SIZE);
     check(BootRecord_Commit(&info) == BOOT_RECORD_OK, "record rewritten");
-    poke8(BOOT_FLASH_STATE_START + 4U, 0x02U);
+    poke8(BOOT_FLASH_STATE_START + 4U, 0x03U);
     check(BootRecord_Read(&info) == BOOT_RECORD_CORRUPT, "unsupported format version rejected");
 
     info.image_size = IMAGE_SIZE;
@@ -407,6 +411,7 @@ static uint16_t send_frame(BootInfoReceiver *receiver, BootInfoSession *session,
 
     frame[3] = command;
     frame[5] = (uint8_t)size;
+    frame[6] = (uint8_t)(size >> 8);
     if (size != 0U) {
         memcpy(frame + 7U, payload, size);
     }
@@ -417,6 +422,231 @@ static uint16_t send_frame(BootInfoReceiver *receiver, BootInfoSession *session,
         length = BootInfo_ReceiveByte(receiver, session, frame[index], device, reply);
     }
     return length;
+}
+
+static int query_status(BootInfoReceiver *receiver, BootInfoSession *session,
+                        const BootDeviceIdentity *device, uint8_t *reply, uint8_t expected)
+{
+    int count = mock_flash_program_count();
+    uint16_t backup = BootJump_TestReadBackup();
+    uint16_t size;
+
+    memset(reply, 0xCC, BOOT_INFO_MAX_REPLY_SIZE);
+    size = send_frame(receiver, session, device, 0x19U, NULL, 0U, reply);
+    return size == 22U && reply[0] == 0xA5U && reply[1] == 0x5AU && reply[2] == 1U &&
+           reply[3] == 0x99U && reply[4] == 1U && reply[5] == 13U && reply[6] == 0U &&
+           reply[7] == expected &&
+           crc16_ccitt(reply + 2U, 18U) == (uint16_t)(reply[20] | ((uint16_t)reply[21] << 8)) &&
+           (expected == 0U || load_le32(reply + 16U) == 0U) &&
+           receiver->run_requested == 0U && receiver->hold_boot == 0U && BootJump_TestReadBackup() == backup &&
+           mock_flash_program_count() == count;
+}
+
+static void test_app_status(void)
+{
+    BootInfoReceiver receiver = {0};
+    BootInfoSession session = {0};
+    BootDeviceIdentity device = {BOOT_FLASH_DEVICE_KIB, BOOT_BOARD_INSTRUMENT, BOOT_BOARD_ROLE,
+                                 BOOT_BOARD_NODE_ID, {0}, BOOT_BOARD_TYPE};
+    BootRecordInfo info;
+    uint8_t image[IMAGE_SIZE];
+    uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE];
+    uint8_t extra = 1U;
+    const uint8_t *raw = (const uint8_t *)(uintptr_t)BOOT_FLASH_STATE_START;
+
+    printf("[10] APP_STATUS distinguishes erased, uncommitted, invalid and valid images\n");
+    check(mock_flash_reset(), "reset for status query");
+    check(send_frame(&receiver, &session, &device, 0x19U, &extra, 1U, reply) == 0U,
+          "APP_STATUS rejects a nonempty payload");
+    check(query_status(&receiver, &session, &device, reply, 20U) &&
+          load_le32(reply + 8U) == 0U && load_le32(reply + 12U) == 0U,
+          "blank APP returns 20, no length, CRC or version");
+    poke8(BOOT_FLASH_IMAGE_END - 1U, 0U);
+    check(query_status(&receiver, &session, &device, reply, 14U),
+          "even the last APP byte prevents a false blank result");
+    g_mock_flash_size_kib = 128U;
+    check(query_status(&receiver, &session, &device, reply, 19U),
+          "unreadable APP region is never reported empty");
+    g_mock_flash_size_kib = BOOT_FLASH_DEVICE_KIB;
+
+    check(setup_valid_image(TOKEN_A, image, &info), "prepare v1 APP");
+    check(raw[4] == 1U && load_le32(raw + 16U) == crc32_iso(raw, 16U) &&
+          load_le32(raw + 20U) == 0x54494D43U, "v1 on-flash layout preserved");
+    check(query_status(&receiver, &session, &device, reply, 0U) &&
+          load_le32(reply + 8U) == IMAGE_SIZE && load_le32(reply + 12U) == info.image_crc32 &&
+          load_le32(reply + 16U) == 0U, "valid v1 APP responds with unknown version and no jump");
+    poke8(APP_ADDRESS + 100U, (uint8_t)(image[100] ^ 1U));
+    check(query_status(&receiver, &session, &device, reply, 17U), "APP_STATUS detects bad image CRC");
+    poke32(APP_ADDRESS, 0U);
+    check(query_status(&receiver, &session, &device, reply, 18U), "APP_STATUS detects invalid vectors");
+    poke32(BOOT_FLASH_STATE_START + 8U, BOOT_FLASH_IMAGE_SIZE + 1U);
+    check(query_status(&receiver, &session, &device, reply, 15U), "APP_STATUS detects bad record CRC");
+    poke32(BOOT_FLASH_STATE_START + 16U, crc32_iso(raw, 16U));
+    check(query_status(&receiver, &session, &device, reply, 16U), "APP_STATUS rejects out-of-range length");
+}
+
+static void test_versioned_begin(void)
+{
+    BootInfoReceiver receiver = {0};
+    BootInfoReceiver other = {0};
+    BootInfoSession session = {0};
+    BootDeviceIdentity device = {BOOT_FLASH_DEVICE_KIB, BOOT_BOARD_INSTRUMENT, BOOT_BOARD_ROLE,
+                                 BOOT_BOARD_NODE_ID, {0}, BOOT_BOARD_TYPE};
+    uint8_t begin[43] = {0};
+    uint8_t data[8U + IMAGE_SIZE] = {0};
+    uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE];
+    const uint8_t *raw = (const uint8_t *)(uintptr_t)BOOT_FLASH_STATE_START;
+    uint32_t crc;
+
+    printf("[11] versioned BEGIN / DATA / END and power loss\n");
+    check(mock_flash_reset(), "reset before versioned BEGIN");
+    build_image(data + 8U, IMAGE_SIZE, APP_SP, APP_RESET, 13U);
+    crc = crc32_iso(data + 8U, IMAGE_SIZE);
+    store_le32(data, TOKEN_A);
+    store_le32(begin, TOKEN_A);
+    begin[4] = (uint8_t)device.board_type;
+    begin[6] = (uint8_t)device.node_id;
+    store_le32(begin + 20U, IMAGE_SIZE);
+    store_le32(begin + 24U, crc);
+    store_le32(begin + 28U, APP_SP);
+    store_le32(begin + 32U, APP_RESET);
+    store_le32(begin + 36U, APP_ADDRESS);
+    begin[40] = 1U;
+    begin[41] = 2U;
+    begin[42] = 3U;
+    check(send_frame(&receiver, &session, &device, 0x11U, begin, 42U, reply) == 0U &&
+          session.owner == NULL, "partial version in BEGIN is rejected");
+    check(send_frame(&receiver, &session, &device, 0x11U, begin, sizeof(begin), reply) == 18U &&
+          reply[7] == 0U, "43-byte BEGIN accepted");
+    check(query_status(&other, &session, &device, reply, 7U) && session.owner == &receiver,
+          "query from another link during erase-complete state returns busy");
+    check(send_frame(&receiver, &session, &device, 0x12U, data, sizeof(data), reply) == 18U &&
+          reply[7] == 0U, "512-byte DATA frame accepted");
+    check(query_status(&receiver, &session, &device, reply, 7U) &&
+          session.upgrade.offset == IMAGE_SIZE && session.owner == &receiver,
+          "query before END is busy and preserves session progress");
+    begin[42] = 4U;
+    check(send_frame(&receiver, &session, &device, 0x11U, begin, sizeof(begin), reply) == 18U &&
+          reply[7] == BOOT_UPGRADE_BUSY, "same token cannot change version");
+    begin[42] = 3U;
+    check(send_frame(&receiver, &session, &device, 0x11U, begin, sizeof(begin), reply) == 18U &&
+          reply[7] == 0U && load_le32(reply + 12U) == IMAGE_SIZE, "identical v2 BEGIN retains offset");
+    mock_flash_fail_program_after(5);
+    check(send_frame(&receiver, &session, &device, 0x13U, begin, 4U, reply) == 18U &&
+          reply[7] == BOOT_UPGRADE_FLASH_ERROR && BootApp_Validate(NULL) != BOOT_APP_OK,
+          "interrupted v2 commit cannot boot");
+    mock_flash_fail_program_after(-1);
+    check(send_frame(&receiver, &session, &device, 0x13U, begin, 4U, reply) == 18U &&
+          reply[7] == 0U, "retry commits v2 record");
+    check(send_frame(&receiver, &session, &device, 0x13U, begin, 4U, reply) == 18U &&
+          reply[7] == 0U, "duplicate v2 END verifies committed record");
+    check(raw[4] == 2U && load_le32(raw + 16U) == 0xFF030201U &&
+          load_le32(raw + 20U) == crc32_iso(raw, 20U) && load_le32(raw + 24U) == 0x54494D43U,
+          "v2 record covers version with CRC and writes commit marker at offset 24");
+    poke8(BOOT_FLASH_STATE_START + 16U, 2U);
+    poke32(BOOT_FLASH_STATE_START + 20U, crc32_iso(raw, 20U));
+    check(send_frame(&receiver, &session, &device, 0x13U, begin, 4U, reply) == 18U &&
+          reply[7] == BOOT_UPGRADE_FLASH_ERROR, "repeated END detects inconsistent persisted version");
+    poke8(BOOT_FLASH_STATE_START + 16U, 1U);
+    poke32(BOOT_FLASH_STATE_START + 20U, crc32_iso(raw, 20U));
+    memset(&session, 0, sizeof(session));
+    check(query_status(&receiver, &session, &device, reply, 0U) &&
+          load_le32(reply + 8U) == IMAGE_SIZE && load_le32(reply + 12U) == crc &&
+          load_le32(reply + 16U) == 0x03020101U, "APP_STATUS returns known 1.2.3 after reset");
+    poke8(APP_ADDRESS + 100U, (uint8_t)(data[108] ^ 1U));
+    check(query_status(&receiver, &session, &device, reply, 17U), "damaged APP does not advertise version");
+    poke8(APP_ADDRESS + 100U, data[108]);
+    poke8(BOOT_FLASH_STATE_START + 16U, 2U);
+    check(query_status(&receiver, &session, &device, reply, 15U), "record CRC protects APP version");
+    poke8(BOOT_FLASH_STATE_START + 16U, 1U);
+    mock_flash_fail_next_erase();
+    store_le32(begin, TOKEN_B);
+    check(send_frame(&receiver, &session, &device, 0x11U, begin, 40U, reply) == 18U &&
+          reply[7] == BOOT_UPGRADE_FLASH_ERROR && load_le32(raw + 24U) == 0U &&
+          query_status(&receiver, &session, &device, reply, 14U),
+          "old host BEGIN retires the v2 marker before erase, even on interruption");
+}
+
+static void test_version_limits_and_commit(void)
+{
+    BootInfoReceiver receiver = {0};
+    BootInfoSession session = {0};
+    BootDeviceIdentity device = {BOOT_FLASH_DEVICE_KIB, BOOT_BOARD_INSTRUMENT, BOOT_BOARD_ROLE,
+                                 BOOT_BOARD_NODE_ID, {0}, BOOT_BOARD_TYPE};
+    BootRecordInfo info;
+    uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE];
+    uint8_t image[IMAGE_SIZE];
+    int before;
+    int writes;
+    int limit;
+
+    check(setup_valid_image(TOKEN_A, image, &info), "prepare APP for v2 interruption tests");
+    info.app_version = BOOT_APP_VERSION_KNOWN;
+    before = mock_flash_program_count();
+    check(BootRecord_Commit(&info) == BOOT_RECORD_OK &&
+          query_status(&receiver, &session, &device, reply, 0U) && load_le32(reply + 16U) == 1U,
+          "known 0.0.0 is distinct from unknown");
+    writes = mock_flash_program_count() - before;
+    for (limit = 0; limit < writes; ++limit) {
+        mock_flash_fail_program_after(limit);
+        check(BootRecord_Commit(&info) == BOOT_RECORD_FLASH_ERROR &&
+              BootApp_Validate(NULL) != BOOT_APP_OK && BootApp_Query(NULL) != BOOT_APP_EMPTY,
+              "partial v2 body, CRC or commit does not report valid or empty");
+    }
+    mock_flash_fail_program_after(-1);
+    info.app_version = BOOT_APP_VERSION_KNOWN | BOOT_APP_VERSION_MASK;
+    check(BootRecord_Commit(&info) == BOOT_RECORD_OK &&
+          query_status(&receiver, &session, &device, reply, 0U) && load_le32(reply + 16U) == 0xFFFFFF01U,
+          "known 255.255.255 survives erased halfwords");
+    check(BootRecord_Invalidate() == BOOT_RECORD_OK && BootApp_Query(NULL) == BOOT_APP_NO_RECORD,
+          "v2 invalidation rejects the previously valid APP");
+    info.app_version = 0U;
+    check(BootRecord_Commit(&info) == BOOT_RECORD_OK &&
+          query_status(&receiver, &session, &device, reply, 0U) && load_le32(reply + 16U) == 0U,
+          "v1 replacement clears the last v2 version");
+}
+
+static void test_status_route(void)
+{
+    /* Wire vectors include both CRCs. The last one is a forbidden nested 0x18. */
+    static const uint8_t pump[] = "\xA5\x5A\x01\x18\x01\x16\x00\x10\x00\x67\x00" "A55A0119010000BD64" "\x17\x8C";
+    static const uint8_t eg[] = "\xA5\x5A\x01\x18\x01\x16\x00\x0B\x00\x6C\x00" "A55A0119010000BD64" "\xF6\x3A";
+    static const uint8_t tigger[] = "\xA5\x5A\x01\x18\x01\x16\x00\x0A\x00\x6E\x00" "A55A0119010000BD64" "\x48\x3C";
+    static const uint8_t nested[] = "\xA5\x5A\x01\x18\x01\x16\x00\x10\x00\x67\x00" "A55A01180100000912" "\x4B\x98";
+    BootInfoReceiver receiver = {0};
+    BootInfoSession session = {0};
+    BootDeviceIdentity device = {BOOT_FLASH_DEVICE_KIB, BOOT_BOARD_INSTRUMENT, BOOT_BOARD_ROLE,
+                                 BOOT_BOARD_NODE_ID, {0}, BOOT_BOARD_TYPE};
+    OtaRouteAddress address = {0};
+    uint8_t inner[OTA_ROUTE_OVERHEAD] = {0};
+    uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE];
+    uint8_t outer[OTA_ROUTE_REPLY_MAX];
+    uint16_t size = 0U;
+    unsigned index;
+
+    printf("[12] addressed APP_STATUS\n");
+    check(OtaRoute_UnwrapIc1000Request(nested, sizeof(nested) - 1U, &address, inner, sizeof(inner)) == 0U,
+          "nested OTA routing remains forbidden");
+    check(OtaRoute_UnwrapIc1000Request(eg, sizeof(eg) - 1U, &address, inner, sizeof(inner)) == 9U &&
+          address.board == 11U && address.node == 108U && inner[3] == 0x19U, "EG status via RS485");
+    check(OtaRoute_UnwrapRequest(tigger, sizeof(tigger) - 1U, 10U, 110U, inner, sizeof(inner)) == 9U &&
+          inner[3] == 0x19U, "Tigger status via AS160");
+    check(OtaRoute_UnwrapRequest(tigger, sizeof(tigger) - 1U, 10U, 109U, inner, sizeof(inner)) == 0U,
+          "AS160 cannot consume its Tigger's query");
+    check(OtaRoute_UnwrapIc1000Request(pump, sizeof(pump) - 1U, &address, inner, sizeof(inner)) == 9U &&
+          address.board == 16U && address.node == 103U && inner[3] == 0x19U, "pump status via RS485");
+    check(OtaRoute_ReplyTimeoutMs(0x19U) >= OtaRoute_ReplyTimeoutMs(0x15U),
+          "route allows time for full image validation");
+    check(mock_flash_reset(), "reset before routed query");
+    device.board_type = address.board;
+    device.node_id = address.node;
+    for (index = 0U; index < sizeof(inner); ++index) {
+        size = BootInfo_ReceiveByte(&receiver, &session, inner[index], &device, reply);
+    }
+    check(size == 22U && reply[7] == 20U && receiver.run_requested == 0U, "decoded query reaches APP_STATUS");
+    size = OtaRoute_WrapReply(address.board, address.node, 1U, OTA_ROUTE_OK, reply, size, outer);
+    check(size == 58U && OtaRoute_CheckReply(outer, size, address, 1U, 0x99U),
+          "58-byte routed reply carries a valid 0x99 response");
 }
 
 static void test_target_identity(void)
@@ -456,8 +686,14 @@ static void test_dual_link_upgrade(void)
     debug.allow_text_probe = 1U;
     check(BootInfo_ReceiveByte(&rs485, &session, '?', &device, reply) == 0U,
           "RS485 ignores text probe");
-    check(BootInfo_ReceiveByte(&debug, &session, '?', &device, reply) == 14U,
-          "debug UART still accepts text probe");
+#ifdef BOOT_TARGET_PROBE_REPLY
+    check(BootInfo_ReceiveByte(&debug, &session, '?', &device, reply) == sizeof(BOOT_TARGET_PROBE_REPLY) - 1U &&
+          memcmp(reply, BOOT_TARGET_PROBE_REPLY, sizeof(BOOT_TARGET_PROBE_REPLY) - 1U) == 0,
+          "debug UART accepts the configured text probe");
+#else
+    check(BootInfo_ReceiveByte(&debug, &session, '?', &device, reply) == 0U,
+          "CAN-only target ignores text probe");
+#endif
     BootInfo_ReceiveByte(&debug, &session, 0xA5U, &device, reply);
     check(send_frame(&rs485, &session, &device, 0x03U, 0, 0U, reply) == 37U &&
           reply[33] == 16U && debug.count == 1U, "board identity and independent frame buffers");
@@ -528,7 +764,7 @@ static void test_boot_flag(void)
 
 int main(void)
 {
-    printf("F103 Bootloader mock-Flash tests\n\n");
+    printf("STM32F1 Bootloader mock-Flash tests (node %u)\n\n", (unsigned)BOOT_BOARD_NODE_ID);
 
     test_normal_commit();
     test_persistence();
@@ -540,6 +776,10 @@ int main(void)
     test_boot_flag();
     test_dual_link_upgrade();
     test_target_identity();
+    test_app_status();
+    test_versioned_begin();
+    test_version_limits_and_commit();
+    test_status_route();
 
     printf("\n%s (%d failure(s))\n", g_failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;

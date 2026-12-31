@@ -49,6 +49,7 @@ BootAppStatus BootApp_Validate(BootRecordInfo *info)
         if (info != 0) {
             info->image_size = 0U;
             info->image_crc32 = 0U;
+            info->app_version = 0U;
         }
         return BOOT_APP_FLASH_ERROR;
     }
@@ -86,6 +87,48 @@ BootAppStatus BootApp_Validate(BootRecordInfo *info)
         return BOOT_APP_BAD_CRC;
     }
     return BOOT_APP_OK;
+}
+
+static BootAppStatus classify_uncommitted_image(void)
+{
+    uint8_t chunk[64];
+    uint32_t offset = 0U;
+
+    /* An interrupted transfer or an externally flashed APP may have no
+     * committed record. Even a blank vector table is not proof of an empty board. */
+    while (offset < BOOT_FLASH_IMAGE_SIZE) {
+        uint32_t index;
+        uint32_t count = BOOT_FLASH_IMAGE_SIZE - offset;
+        if (count > sizeof(chunk)) {
+            count = sizeof(chunk);
+        }
+        if (BootFlash_Read(offset, chunk, count) != BOOT_FLASH_OK) {
+            return BOOT_APP_FLASH_ERROR;
+        }
+        for (index = 0U; index < count; ++index) {
+            if (chunk[index] != 0xFFU) {
+                return BOOT_APP_NO_RECORD;
+            }
+        }
+        offset += count;
+    }
+    return BOOT_APP_EMPTY;
+}
+
+BootAppStatus BootApp_Query(BootRecordInfo *info)
+{
+    BootAppStatus status;
+
+    if (BootFlash_DeviceSizeKiB() != BOOT_FLASH_DEVICE_KIB) {
+        if (info != 0) {
+            info->image_size = 0U;
+            info->image_crc32 = 0U;
+            info->app_version = 0U;
+        }
+        return BOOT_APP_FLASH_ERROR;
+    }
+    status = BootApp_Validate(info);
+    return status == BOOT_APP_NO_RECORD ? classify_uncommitted_image() : status;
 }
 
 #ifndef BOOT_HOST_TEST

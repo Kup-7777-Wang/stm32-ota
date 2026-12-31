@@ -1,0 +1,37 @@
+[
+  {
+    "Board": 9,
+    "Node": 107,
+    "Version": "1.0.1",
+    "AppVersion": "0.0.1",
+    "Sha256": "66C5207FC8D5312E46A9315FC229137B67CE3790FCA32EEA128E34430125D283"
+  },
+  {
+    "Board": 11,
+    "Node": 108,
+    "Version": "1.0.1",
+    "AppVersion": "2.2.0",
+    "Sha256": "9C2CC9FF4ACBEB54EC2EC7322F4E048E922ED74CA3418EDE773B3ABC23F346C3"
+  },
+  {
+    "Board": 16,
+    "Node": 103,
+    "Version": "1.0.1",
+    "AppVersion": "1.2.0",
+    "Sha256": "4CE277C345309227C3A62EB196904859CF1E960B95FA4003BBAB1D8EEB2F6E65"
+  },
+  {
+    "Board": 10,
+    "Node": 109,
+    "Version": "1.0.1",
+    "AppVersion": "1.2.0",
+    "Sha256": "2B2B732C47282890762ABF3C8A63D214997CF6D6A0C80DC2889EC143C3E4DE52"
+  },
+  {
+    "Board": 10,
+    "Node": 110,
+    "Version": "1.0.1",
+    "AppVersion": "1.2.0",
+    "Sha256": "FC298C4B2D6ACA074EC736945D7D6AB010AAA186E6269E35689067B9990D346B"
+  }
+]

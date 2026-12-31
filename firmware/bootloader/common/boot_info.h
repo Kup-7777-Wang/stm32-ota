@@ -6,6 +6,7 @@
 
 #define BOOT_INFO_MAX_REQUEST_SIZE (17U + BOOT_UPGRADE_BLOCK_SIZE)
 #define BOOT_INFO_MAX_REPLY_SIZE 37U
+#define BOOT_INFO_APP_STATUS_REQUEST 0x19U
 
 typedef enum {
     BOOT_INSTRUMENT_F429_NETWORK = 0x0001,
@@ -57,6 +58,7 @@ typedef struct {
     uint16_t count;
     uint8_t run_requested;
     uint8_t allow_text_probe;
+    uint8_t hold_boot; /* The most recent reply should cancel pending automatic startup. */
 } BootInfoReceiver;
 
 typedef struct {

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>STM32-OTA-Packager</AssemblyName>
+    <RootNamespace>Stm32Ota.Pack</RootNamespace>
+    <ApplicationIcon>..\gui\Assets\Stm32Ota.ico</ApplicationIcon>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../core/Stm32Ota.Core.csproj" />
+    <Compile Include="../pack/PackageSigner.cs" Link="PackageSigner.cs" />
+    <EmbeddedResource Include="../gui/FirmwarePublic.pem" LogicalName="FirmwarePublic.pem" />
+    <EmbeddedResource Include="InitialRelease.json" LogicalName="InitialRelease.json" />
+    <Resource Include="../gui/Assets/Stm32Ota.ico" Link="Assets/Stm32Ota.ico" />
+    <Page Include="../gui/Themes/GlacierBlue.xaml" Link="Themes/GlacierBlue.xaml" />
+  </ItemGroup>
+</Project>

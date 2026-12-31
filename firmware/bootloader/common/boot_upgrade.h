@@ -32,6 +32,7 @@ typedef struct {
     uint32_t crc32;
     uint32_t initial_sp;
     uint32_t reset_vector;
+    uint32_t app_version; /* Zero for a legacy BEGIN, otherwise see boot_record.h. */
 } BootUpgradeImage;
 
 typedef struct {

@@ -120,8 +120,9 @@ uint16_t OtaRoute_UnwrapRequest(const uint8_t *frame, uint16_t size, uint16_t bo
     if (length == 0U || inner[4] != frame[4]) {
         return 0U;
     }
-    /* Only the existing OTA request set may be transported. */
-    return ((inner[3] >= 1U && inner[3] <= 3U) || (inner[3] >= 0x10U && inner[3] <= 0x17U)) ? length : 0U;
+    /* APP_STATUS has no payload. Never admit nested route frames (0x18). */
+    return ((inner[3] >= 1U && inner[3] <= 3U) || (inner[3] >= 0x10U && inner[3] <= 0x17U) ||
+            (inner[3] == 0x19U && length == OTA_ROUTE_OVERHEAD)) ? length : 0U;
 }
 
 uint16_t OtaRoute_UnwrapPumpRequest(const uint8_t *frame, uint16_t size, uint8_t *inner, uint16_t capacity)
@@ -150,7 +151,7 @@ uint32_t OtaRoute_ReplyTimeoutMs(uint8_t command)
     if (command == 0x11U || command == 0x13U) {
         return 15000U; /* Flash erase or full-image verification. */
     }
-    if (command == 0x12U || command == 0x15U) {
+    if (command == 0x12U || command == 0x15U || command == 0x19U) {
         return 1200U;
     }
     return 200U;

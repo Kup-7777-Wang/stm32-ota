@@ -22,8 +22,10 @@
 #define CHECK_IMAGE_PAYLOAD_SIZE 24U
 #define CHECK_IMAGE_REPLY_SIZE 13U
 #define RUN_APP_REPLY_SIZE 9U
+#define APP_STATUS_REPLY_SIZE 13U
 #define LEGACY_BEGIN_IMAGE_PAYLOAD_SIZE 36U
 #define BEGIN_IMAGE_PAYLOAD_SIZE 40U
+#define VERSIONED_BEGIN_IMAGE_PAYLOAD_SIZE (BEGIN_IMAGE_PAYLOAD_SIZE + 3U)
 #define TRANSFER_REPLY_SIZE 9U
 #define HEADER_SIZE 7U
 #define FRAME_OVERHEAD (HEADER_SIZE + 2U)
@@ -171,7 +173,7 @@ static uint16_t transfer_image(uint8_t command, const uint8_t *data, uint16_t si
             status = BOOT_UPGRADE_WRONG_LAYOUT;
             break;
         }
-        if (size != BEGIN_IMAGE_PAYLOAD_SIZE) {
+        if (size != BEGIN_IMAGE_PAYLOAD_SIZE && size != VERSIONED_BEGIN_IMAGE_PAYLOAD_SIZE) {
             return 0U;
         }
         if (read_le32(data + 36U) != BOOT_FLASH_IMAGE_START) {
@@ -183,6 +185,11 @@ static uint16_t transfer_image(uint8_t command, const uint8_t *data, uint16_t si
         image.crc32 = read_le32(data + 24U);
         image.initial_sp = read_le32(data + 28U);
         image.reset_vector = read_le32(data + 32U);
+        image.app_version = 0U;
+        if (size == VERSIONED_BEGIN_IMAGE_PAYLOAD_SIZE) {
+            image.app_version = BOOT_APP_VERSION_KNOWN | (uint32_t)data[40] |
+                                ((uint32_t)data[41] << 8) | ((uint32_t)data[42] << 16);
+        }
         capacity = device->flash_kib == BOOT_FLASH_DEVICE_KIB ? BOOT_FLASH_IMAGE_SIZE : 0U;
         status = (uint8_t)check_image(data + 4U, device, image.size, capacity);
         if (status == CHECK_IMAGE_OK) {
@@ -232,6 +239,7 @@ uint16_t BootInfo_ReceiveByte(BootInfoReceiver *receiver, BootInfoSession *sessi
 
 #ifdef BOOT_TARGET_PROBE_REPLY
     if (receiver->allow_text_probe != 0U && receiver->count == 0U && byte == '?') {
+        receiver->hold_boot = 1U;
         memcpy(reply, probe_reply, sizeof(probe_reply) - 1U);
         return (uint16_t)(sizeof(probe_reply) - 1U);
     }
@@ -281,6 +289,27 @@ uint16_t BootInfo_ReceiveByte(BootInfoReceiver *receiver, BootInfoSession *sessi
         write_image_check(reply + HEADER_SIZE, receiver->bytes + HEADER_SIZE, device);
         payload_size = CHECK_IMAGE_REPLY_SIZE;
         break;
+    case BOOT_INFO_APP_STATUS_REQUEST: {
+        BootRecordInfo image = {0};
+        uint8_t *out = reply + HEADER_SIZE;
+        uint32_t version;
+
+        if (payload_size != 0U) {
+            return 0U;
+        }
+        /* Never treat an erased area in an active transfer as a new board. */
+        out[0] = session->upgrade.state == BOOT_UPGRADE_RECEIVING
+                 ? (uint8_t)BOOT_UPGRADE_BUSY : (uint8_t)BootApp_Query(&image);
+        write_le32(out + 1U, image.image_size);
+        write_le32(out + 5U, image.image_crc32);
+        version = out[0] == BOOT_APP_OK ? image.app_version : 0U;
+        out[9] = (uint8_t)(version >> 24);
+        out[10] = (uint8_t)version;
+        out[11] = (uint8_t)(version >> 8);
+        out[12] = (uint8_t)(version >> 16);
+        payload_size = APP_STATUS_REPLY_SIZE;
+        break;
+    }
     case RUN_APP_REQUEST: {
         BootRecordInfo image = {0};
         BootAppStatus status;
@@ -313,6 +342,7 @@ uint16_t BootInfo_ReceiveByte(BootInfoReceiver *receiver, BootInfoSession *sessi
         return 0U;
     }
 
+    receiver->hold_boot = (uint8_t)(command != BOOT_INFO_APP_STATUS_REQUEST);
     reply[0] = FRAME_START_1;
     reply[1] = FRAME_START_2;
     reply[2] = PROTOCOL_VERSION;

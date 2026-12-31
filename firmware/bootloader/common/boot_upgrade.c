@@ -23,7 +23,8 @@ static uint8_t valid_vectors(const BootUpgradeImage *image)
 static uint8_t same_image(const BootUpgradeImage *first, const BootUpgradeImage *second)
 {
     return first->size == second->size && first->crc32 == second->crc32 &&
-           first->initial_sp == second->initial_sp && first->reset_vector == second->reset_vector;
+           first->initial_sp == second->initial_sp && first->reset_vector == second->reset_vector &&
+           first->app_version == second->app_version;
 }
 
 BootUpgradeStatus BootUpgrade_Begin(BootUpgradeSession *session, const BootUpgradeImage *image)
@@ -144,8 +145,8 @@ BootUpgradeStatus BootUpgrade_End(BootUpgradeSession *session, uint32_t token)
         /* Repeated END confirms the persisted result instead of trusting RAM. */
         return (BootRecord_Read(&record) == BOOT_RECORD_OK &&
                 record.image_size == session->image.size &&
-                record.image_crc32 == session->image.crc32) ? BOOT_UPGRADE_OK
-                                                            : BOOT_UPGRADE_FLASH_ERROR;
+                record.image_crc32 == session->image.crc32 &&
+                record.app_version == session->image.app_version) ? BOOT_UPGRADE_OK : BOOT_UPGRADE_FLASH_ERROR;
     }
     if (session->offset != session->image.size) {
         return BOOT_UPGRADE_INCOMPLETE;
@@ -174,6 +175,7 @@ BootUpgradeStatus BootUpgrade_End(BootUpgradeSession *session, uint32_t token)
     /* Only a verified image is committed, and the commit marker is written last. */
     record.image_size = session->image.size;
     record.image_crc32 = session->image.crc32;
+    record.app_version = session->image.app_version;
     if (BootRecord_Commit(&record) != BOOT_RECORD_OK) {
         return BOOT_UPGRADE_FLASH_ERROR;
     }

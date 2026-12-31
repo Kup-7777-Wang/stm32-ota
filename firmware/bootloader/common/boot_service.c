@@ -63,12 +63,15 @@ static uint16_t receive_downstream_reply(OtaRouteAddress address, uint8_t sequen
   return 0U;
 }
 
-static uint16_t relay_downstream_frame(const uint8_t *frame, uint16_t size, const uint8_t **response)
+static uint16_t relay_downstream_frame(const uint8_t *frame, uint16_t size, const uint8_t **response,
+                                       uint8_t *hold_boot)
 {
   OtaRouteAddress target = {0U, 0U};
   OtaRouteStatus status = OTA_ROUTE_BAD_REQUEST;
+  *hold_boot = 0U;
   if (OtaRoute_UnwrapIc1000Request(frame, size, &target, route_inner, sizeof(route_inner)) != 0U)
   {
+    *hold_boot = (uint8_t)(route_inner[3] != BOOT_INFO_APP_STATUS_REQUEST);
     BootSerial_DiscardInput(BOOT_GATEWAY_BUS_LINK);
     if (BootSerial_Reply(BOOT_GATEWAY_BUS_LINK, frame, size) == HAL_OK)
     {
@@ -91,7 +94,8 @@ static uint16_t relay_downstream_frame(const uint8_t *frame, uint16_t size, cons
 #endif
 
 #ifdef BOOT_CAN_RELAY_TX_ID
-static uint16_t relay_can_request(const uint8_t *frame, uint16_t size, const uint8_t **response)
+static uint16_t relay_can_request(const uint8_t *frame, uint16_t size, const uint8_t **response,
+                                  uint8_t *hold_boot)
 {
   const OtaRouteAddress target = {BOOT_CAN_RELAY_BOARD, BOOT_CAN_RELAY_NODE};
   uint8_t sequence = frame[4];
@@ -106,6 +110,7 @@ static uint16_t relay_can_request(const uint8_t *frame, uint16_t size, const uin
   {
     return 0U;
   }
+  *hold_boot = (uint8_t)(route_inner[3] != BOOT_INFO_APP_STATUS_REQUEST);
   expected_command = (uint8_t)(route_inner[3] | 0x80U);
   timeout = OtaRoute_ReplyTimeoutMs(route_inner[3]);
   start = HAL_GetTick();
@@ -188,12 +193,12 @@ static uint16_t receive_routed_link(BootRouteReceiver *route, BootInfoReceiver *
   if (routed)
   {
 #ifdef BOOT_GATEWAY_BUS_LINK
-    return relay_downstream_frame(frame, size, response);
+    return relay_downstream_frame(frame, size, response, &receiver->hold_boot);
 #else
 #ifdef BOOT_CAN_RELAY_TX_ID
     if (route == &pc_route_rx)
     {
-      reply_size = relay_can_request(frame, size, response);
+      reply_size = relay_can_request(frame, size, response, &receiver->hold_boot);
       if (reply_size != 0U)
       {
         return reply_size;
@@ -322,8 +327,11 @@ void BootService_Run(void)
         continue;
       }
 
-      /* A supported request holds the Bootloader for this boot. */
-      auto_start_pending = 0U;
+      /* Read-only status scans must not hold the gateway or the target. */
+      if (receiver->hold_boot != 0U)
+      {
+        auto_start_pending = 0U;
+      }
       if (BootSerial_Reply(link, response, reply_size) == HAL_OK &&
           receiver->run_requested != 0U)
       {
@@ -344,7 +352,10 @@ void BootService_Run(void)
         had_input = 1U;
         if (reply_size != 0U)
         {
-          auto_start_pending = 0U;
+          if (can_receiver.hold_boot != 0U)
+          {
+            auto_start_pending = 0U;
+          }
           if (BootCan_Reply(route_reply, reply_size) == HAL_OK && can_receiver.run_requested != 0U)
           {
             BootJump_Request();
