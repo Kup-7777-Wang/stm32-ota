@@ -133,7 +133,8 @@ standard names. */
 #define xPortSysTickHandler SysTick_Handler
 
 /* USER CODE BEGIN Defines */
-/* Section where parameter definitions can be added (for instance, to override default ones in FreeRTOS.h) */
+/* Boot CAN TX and the one-shot pacing timer notify the Boot task. */
+#define INCLUDE_xTaskGetCurrentTaskHandle 1
 /* USER CODE END Defines */
 
 #endif /* FREERTOS_CONFIG_H */
