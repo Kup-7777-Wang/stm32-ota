@@ -1,9 +1,12 @@
 #ifndef BOOT_TARGET_H
 #define BOOT_TARGET_H
 
+#include "boot_can_port.h"
+#define BOOT_CAN_REQUESTER         1
+
 /* IC2000 middle controller, STM32F429ZGT6, 1 MiB single-bank layout. */
 #define BOOT_TARGET_CHIP           0x0429U
-#define BOOT_TARGET_VERSION_PATCH  6U
+#define BOOT_TARGET_VERSION_PATCH  7U
 #define BOOT_TARGET_SRAM_END       0x20030000U
 #define BOOT_UPGRADE_BLOCK_SIZE    512U
 #define BOOT_NODE_ID               429U

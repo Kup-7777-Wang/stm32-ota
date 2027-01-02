@@ -3,6 +3,9 @@
 #include "boot_app.h"
 #include "boot_flash.h"
 #include "boot_info.h"
+#include "boot_can.h"
+#include "ic2000_pillar_can.h"
+#include "ota_route.h"
 #include "main.h"
 #include "cmsis_os.h"
 #include "lwip/api.h"
@@ -18,6 +21,7 @@
 #define CLIENT_IDLE_MS    30000U
 #define WRITE_MS           1000U
 #define RUN_LINGER_SECONDS    1
+#define CAN_EXCHANGE_MIN_MS 1200U
 
 static const uint8_t host_ip[4] = { BOOT_TCP_ALLOWED_HOST };
 
@@ -25,7 +29,9 @@ static const uint8_t host_ip[4] = { BOOT_TCP_ALLOWED_HOST };
 static BootDeviceIdentity device;
 static BootInfoReceiver receiver;
 static BootInfoSession session;
-static uint8_t reply[BOOT_INFO_MAX_REPLY_SIZE];
+static uint8_t frame[OTA_ROUTE_REQUEST_SIZE(BOOT_INFO_MAX_REQUEST_SIZE)];
+static uint8_t inner[BOOT_INFO_MAX_REQUEST_SIZE];
+static uint8_t reply[OTA_ROUTE_REPLY_MAX];
 static uint32_t window_start;
 static uint8_t auto_pending;
 
@@ -87,6 +93,74 @@ static uint8_t write_reply(struct netconn *client, size_t length)
     return 1U;
 }
 
+/* Only board 5 on the pillar-box physical link can be reached here. The
+ * endpoint, not this gateway, validates the device UID and Flash layout. */
+static uint16_t forward_pillar(uint16_t size, uint8_t *hold)
+{
+    const OtaRouteAddress target = {BOOT_BOARD_IC2000_COLUMN_OVEN, IC2000_PILLAR_NODE_ID};
+    const uint8_t sequence = frame[4];
+    uint32_t start, timeout;
+    HAL_StatusTypeDef result;
+    OtaRouteStatus status;
+
+    if (OtaRoute_UnwrapRequest(frame, size, target.board, target.node, inner, sizeof(inner)) == 0U) {
+        uint16_t board = 0U, node = 0U;
+        if (size >= OTA_ROUTE_OVERHEAD + 4U) {
+            board = (uint16_t)(frame[7] | ((uint16_t)frame[8] << 8));
+            node = (uint16_t)(frame[9] | ((uint16_t)frame[10] << 8));
+        }
+        return OtaRoute_WrapReply(board, node, sequence, OTA_ROUTE_BAD_REQUEST, NULL, 0U, reply);
+    }
+
+    *hold = (uint8_t)(inner[3] != BOOT_INFO_APP_STATUS_REQUEST);
+    /* A 512-byte DATA request spans 154 CAN frames. Use a single bounded
+     * deadline for both directions, retaining 15 s for erase and verify. */
+    timeout = OtaRoute_ReplyTimeoutMs(inner[3]);
+    if (timeout < CAN_EXCHANGE_MIN_MS) {
+        timeout = CAN_EXCHANGE_MIN_MS;
+    }
+    start = HAL_GetTick();
+    result = BootCan_SendRequest(frame, size, timeout);
+    if (result == HAL_OK) {
+        while (HAL_GetTick() - start < timeout) {
+            const uint8_t *packet;
+            uint16_t length = BootCan_Read(&packet);
+            if (length != 0U && length <= sizeof(reply) &&
+                OtaRoute_CheckReply(packet, length, target, sequence, (uint8_t)(inner[3] | 0x80U))) {
+                memcpy(reply, packet, length);
+                return length;
+            }
+            osDelay(1U);
+        }
+    }
+    status = (result == HAL_OK || result == HAL_TIMEOUT) ? OTA_ROUTE_NO_REPLY : OTA_ROUTE_LINK_ERROR;
+    return OtaRoute_WrapReply(target.board, target.node, sequence, status, NULL, 0U, reply);
+}
+
+static uint16_t dispatch_frame(uint16_t size, uint8_t *hold, uint8_t *run_local)
+{
+    uint16_t i, length = 0U;
+
+    *hold = 0U;
+    *run_local = 0U;
+    if (frame[3] == OTA_ROUTE_REQUEST) {
+        /* Never feed a child frame into the local Flash state machine. */
+        return forward_pillar(size, hold);
+    }
+    if (size > BOOT_INFO_MAX_REQUEST_SIZE) {
+        return 0U;
+    }
+    receiver.count = 0U;
+    for (i = 0U; i < size; ++i) {
+        length = BootInfo_ReceiveByte(&receiver, &session, frame[i], &device, reply);
+    }
+    if (length != 0U) {
+        *hold = receiver.hold_boot;
+        *run_local = receiver.run_requested;
+    }
+    return length;
+}
+
 static void serve_client(struct netconn *client)
 {
     ip_addr_t peer, allowed_host;
@@ -96,6 +170,7 @@ static void serve_client(struct netconn *client)
     uint8_t held = 0U;
     uint8_t done = 0U;
     uint8_t run = 0U;
+    uint16_t received = 0U;
 
     netconn_set_recvtimeout(client, POLL_MS);
     netconn_set_sendtimeout(client, WRITE_MS);
@@ -131,11 +206,17 @@ static void serve_client(struct netconn *client)
             const uint8_t *bytes = (const uint8_t *)part->payload;
             uint16_t i;
             for (i = 0U; i < part->len; ++i) {
-                uint16_t length = BootInfo_ReceiveByte(&receiver, &session, bytes[i], &device, reply);
+                uint8_t hold, run_local;
+                uint16_t length;
+                uint16_t size = OtaRoute_ReceiveByteInto(frame, sizeof(frame), &received, bytes[i]);
+                if (size == 0U) {
+                    continue;
+                }
+                length = dispatch_frame(size, &hold, &run_local);
                 if (length == 0U) {
                     continue;
                 }
-                if (receiver.hold_boot) {
+                if (hold) {
                     held = 1U;
                     auto_pending = 0U;
                 }
@@ -143,7 +224,7 @@ static void serve_client(struct netconn *client)
                     done = 1U;
                     break;
                 }
-                if (receiver.run_requested) {
+                if (run_local) {
                     run = 1U;
                     done = 1U;
                     break;
@@ -184,6 +265,8 @@ void BootTcp_Run(void)
     device.uid[1] = HAL_GetUIDw1();
     device.uid[2] = HAL_GetUIDw2();
 
+    /* BootCan_Start takes RX then TX. The gateway receives pillar replies. */
+    BootCan_Start(IC2000_PILLAR_REPLY_ID, IC2000_PILLAR_REQUEST_ID);
     arm_auto_start();
     for (;;) {
         struct netconn *client = NULL;

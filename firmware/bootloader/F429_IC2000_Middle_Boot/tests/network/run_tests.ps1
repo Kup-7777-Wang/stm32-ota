@@ -17,8 +17,9 @@ if (!$Compiler) {
 if (!$Compiler) { throw 'Select an MSVC, GCC or Clang compiler with -Compiler.' }
 $cc = (Get-Command $Compiler -CommandType Application).Source
 $common = (Resolve-Path "$PSScriptRoot/../../../common").Path
-$headers = @("$PSScriptRoot/stubs", (Resolve-Path "$PSScriptRoot/../../Core/Inc").Path, $common)
-$sources = @("$PSScriptRoot/test_boot_tcp.c", "$common/boot_info.c", "$common/boot_upgrade.c")
+$route = (Resolve-Path "$PSScriptRoot/../../../../common").Path
+$headers = @("$PSScriptRoot/stubs", (Resolve-Path "$PSScriptRoot/../../Core/Inc").Path, $common, $route)
+$sources = @("$PSScriptRoot/test_boot_tcp.c", "$common/boot_info.c", "$common/boot_upgrade.c", "$route/ota_route.c")
 $work = Join-Path ([IO.Path]::GetTempPath()) ("f429-net-" + [guid]::NewGuid())
 $null = New-Item -ItemType Directory -Path $work
 Push-Location -LiteralPath $work
@@ -61,7 +62,7 @@ void *memcpy(void *d, const void *s, size_t n) {
             & $cc @flags /I. /GS- /Zl /c @sources runtime.c
             if ($LASTEXITCODE) { throw 'MSVC compilation failed.' }
             $linker = Join-Path (Split-Path -Parent $cc) 'link.exe'
-            & $linker /nologo /nodefaultlib /subsystem:console /entry:main /out:tcp_test.exe test_boot_tcp.obj boot_info.obj boot_upgrade.obj runtime.obj
+            & $linker /nologo /nodefaultlib /subsystem:console /entry:main /out:tcp_test.exe test_boot_tcp.obj boot_info.obj boot_upgrade.obj ota_route.obj runtime.obj
         }
     } else {
         $flags = @($headers | ForEach-Object { "-I$_" })
@@ -70,10 +71,10 @@ void *memcpy(void *d, const void *s, size_t n) {
     if ($LASTEXITCODE) { throw 'Network test build failed.' }
     & (Join-Path $work 'tcp_test.exe')
     if ($LASTEXITCODE) { throw "Check failed in test_boot_tcp.c at line $LASTEXITCODE" }
-    Write-Output 'PASS: F429 TCP stream, session recovery, APP startup and ACK handling.'
+    Write-Output 'PASS: F429 TCP stream, session recovery, APP startup ACK handling and F407 routed frames.'
 } finally {
     Pop-Location
-    foreach ($file in 'stdint.h','string.h','runtime.c','test_boot_tcp.obj','boot_info.obj','boot_upgrade.obj','runtime.obj','tcp_test.exe') {
+    foreach ($file in 'stdint.h','string.h','runtime.c','test_boot_tcp.obj','boot_info.obj','boot_upgrade.obj','ota_route.obj','runtime.obj','tcp_test.exe') {
         $path = Join-Path $work $file
         if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path }
     }

@@ -10,7 +10,7 @@ static uint32_t linger_ms, fail_at, output_size, erase_count, validations;
 static uint8_t silent, other_host, record_present;
 static struct pbuf input[3];
 static struct netconn client;
-static uint8_t frames[720], output[256], flash[512];
+static uint8_t frames[1120], output[256], flash[512];
 static BootRecordInfo committed;
 
 uint32_t HAL_GetTick(void) { return tick; }
@@ -124,7 +124,7 @@ static void put32(uint8_t *dst, uint32_t value)
     for (i = 0; i < 4; i++) dst[i] = (uint8_t)(value >> (8 * i));
 }
 
-static uint16_t frame(uint8_t *dst, uint8_t command, uint16_t payload)
+static uint16_t make_frame(uint8_t *dst, uint8_t command, uint16_t payload)
 {
     uint16_t crc = 0xffffU, i, bit;
     dst[0] = 0xa5; dst[1] = 0x5a; dst[2] = 1; dst[3] = command; dst[4] = 0x42;
@@ -149,13 +149,114 @@ static uint16_t transfer(uint32_t token)
     put32(frames + 23, HAL_GetUIDw2()); put32(frames + 27, 512U);
     put32(frames + 31, CRC32_SAMPLE); put32(frames + 35, 0x20030000U);
     put32(frames + 39, 0x08040009U); put32(frames + 43, BOOT_FLASH_IMAGE_START);
-    n = frame(frames, 0x11, 40);
+    n = make_frame(frames, 0x11, 40);
     put32(frames + n + 7, token);
     memcpy(frames + n + 15, frames + 35, 8);
-    n += frame(frames + n, 0x12, 520);
+    n += make_frame(frames + n, 0x12, 520);
     put32(frames + n + 7, token);
-    n += frame(frames + n, 0x13, 4);
+    n += make_frame(frames + n, 0x13, 4);
     return n;
+}
+
+static uint16_t forwarded;
+static uint8_t can_command, pending_can, stale_reply;
+static HAL_StatusTypeDef can_tx_status;
+static uint8_t can_response[OTA_ROUTE_REPLY_MAX];
+static uint8_t request_data[BOOT_INFO_MAX_REQUEST_SIZE];
+
+void BootCan_Start(uint32_t rx_id, uint32_t tx_id)
+{
+    (void)rx_id;
+    (void)tx_id;
+}
+
+HAL_StatusTypeDef BootCan_SendRequest(const uint8_t *packet, uint16_t size, uint32_t timeout)
+{
+    uint16_t i;
+    if (!timeout || size != forwarded || size > sizeof(frames)) return HAL_ERROR;
+    for (i = 0; i < size; ++i) if (packet[i] != frames[i]) return HAL_ERROR;
+    if (!OtaRoute_UnwrapRequest(packet, size, 5U, IC2000_PILLAR_NODE_ID,
+                                request_data, sizeof(request_data))) return HAL_ERROR;
+    can_command = request_data[3];
+    pending_can = (uint8_t)(can_tx_status == HAL_OK);
+    return can_tx_status;
+}
+
+uint16_t BootCan_Read(const uint8_t **packet)
+{
+    uint8_t can_inner[37] = {0};
+    uint16_t node, len;
+    if (!pending_can) { ++tick; return 0; }
+    node = (uint16_t)(IC2000_PILLAR_NODE_ID + stale_reply);
+    if (stale_reply) stale_reply = 0;
+    else pending_can = 0;
+    len = make_frame(can_inner, (uint8_t)(can_command | 0x80U), can_command == 3 ? 28U : 9U);
+    *packet = can_response;
+    return OtaRoute_WrapReply(5, node, 0x42, OTA_ROUTE_OK, can_inner, len, can_response);
+}
+
+static uint16_t route_frame(uint8_t command, uint16_t payload, uint16_t node)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    uint16_t i, n;
+    memset(request_data, 0xAA, sizeof(request_data));
+    n = make_frame(request_data, command, payload);
+    put32(frames + 7, 5U | ((uint32_t)node << 16));
+    for (i = 0; i < n; ++i) {
+        frames[11U + 2U*i] = (uint8_t)hex[request_data[i] >> 4];
+        frames[12U + 2U*i] = (uint8_t)hex[request_data[i] & 15U];
+    }
+    forwarded = make_frame(frames, 0x18, (uint16_t)(4U + 2U*n));
+    return forwarded;
+}
+
+static int test_forward(void)
+{
+    OtaRouteAddress address = {5U, IC2000_PILLAR_NODE_ID};
+    uint16_t n;
+    uint32_t before;
+    arm_auto_start();
+    /* Invalid targets and invalid nested CRCs never reach CAN or local Flash. */
+    connect_client(route_frame(3, 0, IC2000_PILLAR_NODE_ID+1));
+    CHECK(!can_command && output_size == 14 && output[11] == OTA_ROUTE_BAD_REQUEST);
+    n = route_frame(3, 0, IC2000_PILLAR_NODE_ID);
+    frames[n-3] ^= 1;
+    make_frame(frames, 0x18, (uint16_t)(n-9U));
+    connect_client(n);
+    CHECK(!can_command && output_size == 14 && output[11] == OTA_ROUTE_BAD_REQUEST);
+    /* Ignore a stale CAN response, then return all 88 bytes intact. */
+    stale_reply = 1;
+    connect_client(route_frame(3, 0, IC2000_PILLAR_NODE_ID));
+    CHECK(output_size == 88 && OtaRoute_CheckReply(output, 88, address, 0x42, 0x83));
+    /* Route a full DATA split across a TCP segment and a pbuf chain.
+     * A local ID request immediately follows it on the same connection. */
+    n = route_frame(0x12, 520, IC2000_PILLAR_NODE_ID);
+    CHECK(n == 1071);
+    n += make_frame(frames+n, 3, 0);
+    received = released = output_size = 0;
+    queued = 2;
+    input[0].payload = frames; input[0].len = 4;
+    input[1].payload = frames+4; input[1].len = 525; input[1].next = input+2;
+    input[2].payload = frames+529; input[2].len = (uint16_t)(n-529);
+    serve_client(&client);
+    CHECK(received == 2 && released == 2 && output_size == 50+37);
+    CHECK(can_command == 0x12 && OtaRoute_CheckReply(output, 50, address, 0x42, 0x92));
+    CHECK(output[53] == 0x83 && output[57] == 0x29 && output[58] == 4);
+    connect_client(route_frame(0x15, 0, IC2000_PILLAR_NODE_ID));
+    CHECK(output_size == 50 && OtaRoute_CheckReply(output, 50, address, 0x42, 0x95));
+    CHECK(!requests && !resets && !closes && !erase_count && auto_pending);
+    can_tx_status = HAL_ERROR;
+    connect_client(route_frame(0x11, 40, IC2000_PILLAR_NODE_ID));
+    CHECK(output_size == 14 && output[11] == OTA_ROUTE_LINK_ERROR && !erase_count);
+    can_tx_status = HAL_TIMEOUT;
+    before = window_start;
+    ++tick;
+    connect_client(route_frame(0x19, 0, IC2000_PILLAR_NODE_ID));
+    CHECK(output_size == 14 && output[11] == OTA_ROUTE_NO_REPLY && window_start == before);
+    CHECK(!requests && !resets && !closes && !erase_count && auto_pending);
+    can_tx_status = HAL_OK;
+    tick = 0;
+    return 0;
 }
 
 int main(void)
@@ -168,6 +269,11 @@ int main(void)
     device.uid[0] = HAL_GetUIDw0(); device.uid[1] = HAL_GetUIDw1(); device.uid[2] = HAL_GetUIDw2();
     fail_at = sizeof(output);
 
+    silent = 0;
+    {
+        int failed = test_forward();
+        if (failed) return failed;
+    }
     arm_auto_start();
     silent = 1;
     connect_client(0);
@@ -177,11 +283,11 @@ int main(void)
     check_auto_start();
     CHECK(validations == 1 && !requests && !resets);
     silent = 0;
-    connect_client(frame(frames, 0x15, 0));
+    connect_client(make_frame(frames, 0x15, 0));
     CHECK(output_size == 18 && output[7] == BOOT_APP_NO_RECORD && !closes && !requests);
 
     other_host = 1;
-    connect_client(frame(frames, 3, 0));
+    connect_client(make_frame(frames, 3, 0));
     CHECK(!received && !output_size);
     other_host = 0;
     frames[8] ^= 1;
@@ -205,10 +311,10 @@ int main(void)
     CHECK(committed.image_size == 512 && committed.image_crc32 == CRC32_SAMPLE);
 
     silent = 1;
-    connect_client(frame(frames, 3, 0));
+    connect_client(make_frame(frames, 3, 0));
     CHECK(!resets && output_size == 37 && tick == window_start && auto_pending);
     silent = 0;
-    n = frame(frames, 0x15, 0);
+    n = make_frame(frames, 0x15, 0);
     fail_at = 3;
     connect_client(n);
     CHECK(output_size == 3 && !closes && !requests && !resets);
@@ -225,7 +331,7 @@ int main(void)
     tick = 0xffffff00U;
     arm_auto_start();
     tick += BOOT_AUTO_RUN_DELAY_MS - 1U;
-    connect_client(frame(frames, BOOT_INFO_APP_STATUS_REQUEST, 0));
+    connect_client(make_frame(frames, BOOT_INFO_APP_STATUS_REQUEST, 0));
     CHECK(output_size == 22 && output[3] == 0x99 && !resets);
     tick++;
     check_auto_start();

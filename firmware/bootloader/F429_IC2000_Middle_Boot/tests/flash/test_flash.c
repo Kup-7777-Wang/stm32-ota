@@ -1,5 +1,5 @@
 /* Host test, from tests/flash:
- * cc -DBOOT_HOST_TEST -I. -I../../Core/Inc -I../../../common test_flash.c \
+ * cc -DBOOT_HOST_TEST -I. -I../../Core/Inc -I../../../common -I../../../../common test_flash.c \
  *    ../../Core/Src/boot_{flash,record,app}_f4.c ../../../common/boot_upgrade.c -o test_flash
  * ./test_flash
  * The fixture reserves a new 1 MiB mapping at the MCU's Flash address. */

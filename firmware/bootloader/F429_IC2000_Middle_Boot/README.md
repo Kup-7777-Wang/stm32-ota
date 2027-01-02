@@ -1,6 +1,6 @@
 # IC2000 中位机网络 Bootloader
 
-本工程基于 F429_IC2000_Middle_Boot 的 CubeMX 工程。PC 通过 TCP 更新 STM32F429ZGT6 自身的业务 APP。Boot 版本 0.9.6，仪器 1，底板 1，角色 1，节点 429。CAN1 保留 500 kbit/s 初始化，当前没有启动 CAN 路由。业务 APP 收到升级请求后回 Boot、WPF 网口入口和下游板升级仍需单独接入。
+中位机 Boot 0.9.7，仪器 1、底板 1、角色 1、节点 429。PC 通过 TCP 升级本机，或用 [柱箱联调命令](tests/tcp/PILLAR.md) 透传至 F407ZG。CAN1 500 kbit/s，柱箱底板 5，节点宏在 [ic2000_pillar_can.h](../../common/ic2000_pillar_can.h)。路由请求只允许柱箱目标，转发 RUN_APP 不复位中位机。WPF 界面未改。
 
 ## 首次上板
 
@@ -37,7 +37,7 @@
 
 保持项目与相邻 common 目录的相对位置。CubeMX 重新生成后核对这些改动，尤其是用户区之外的网络驱动和链接选项。
 
-- Keil Application/Boot 组应有 6 个源文件，头文件搜索路径包含 ../../common，LAN8742 驱动仅加入一次。使用指定 scatter 文件，保留普通 SRAM 的 8 字节标志区。
-- FreeRTOS 默认任务 1536 words，堆 40960 字节。StartDefaultTask 初始化 LwIP 后进入 BootTcp_Run，另有独立 LED 任务。HAL 使用 TIM14 时基。
+- Keil Application/Boot 组应有 8 个源文件，头文件搜索路径包含 ../../common 和 ../../../common，LAN8742 驱动仅加入一次。使用指定 scatter 文件，保留普通 SRAM 的 8 字节标志区。
+- FreeRTOS 默认任务 1536 words，堆 40960 字节。StartDefaultTask 初始化 LwIP 后进入 BootTcp_Run，另有独立 LED 任务。HAL 使用 TIM14 时基。TIM6 供 ISO-TP 帧间隔使用，CAN1 TX 中断先调用 BootCan_TxIRQHandler。
 - lwipopts.h 保留 netconn、收发超时、linger、核心锁和缓冲区配置。lwip.c 和 ethernetif.c 保留 PHY 复位、链路重连时的 HAL_ETH_Start_IT、协商状态处理、收发任务栈和有限发送等待。
 - tests/network 的 run_tests.ps1 用模拟 netconn 回放拆包、粘包、连接超时、重复连接及启动应答。tests/flash 的 test_flash.c 模拟 F429 的 Flash 与提交记录。tests/tcp 是单文件 .NET 工具。测试文件不加入 Keil，模拟 HAL 的目录也不添加到固件头文件路径。
