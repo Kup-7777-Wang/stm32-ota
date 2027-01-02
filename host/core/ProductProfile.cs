@@ -30,12 +30,9 @@ public static class ProductProfiles
                 new("ic1000-eluent", "STM32F107", "RS485", [], Name: "IC1000-EG"),
                 new("ic1000-pump", "STM32F103", "RS485", [], Name: "IC1000-高压泵")
             ], Name: "IC1000-主控板"), ShowDirectRoutes: true),
-        new("f429-network", "F429 网口多模块", new("429", "STM32F429", "以太网",
-            Enumerable.Range(1, 4).Select(index => new UpgradeNode(
-                $"407-{index:D2}", "STM32F407", "CAN",
-                [
-                    new($"407-{index:D2}/103-01", "STM32F103", "串口", []),
-                    new($"407-{index:D2}/103-02", "STM32F103", "串口", [])
-                ])).ToArray()))
+        new("f429-network", "IC2000-中位机",
+            new("ic2000-middle", "STM32F429", "TCP",
+                [new("ic2000-pillar", "STM32F407", "CAN", [], Name: "IC2000-柱箱")],
+                Name: "IC2000-中位机"), ShowDirectRoutes: true)
     ]);
 }

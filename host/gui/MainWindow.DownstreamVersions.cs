@@ -5,8 +5,13 @@ namespace Stm32Ota.Gui;
 
 public partial class MainWindow
 {
-    private async void OnReadDownstreamVersions(object sender, RoutedEventArgs e) =>
-        await ReadDownstreamVersions(_rows.Where(IsDownstream).Select(row => row.Module!).ToArray());
+    private async void OnReadDownstreamVersions(object sender, RoutedEventArgs e)
+    {
+        if (IsIc2000)
+            await RunNetworkAction(NetworkAction.ProbePillar);
+        else
+            await ReadDownstreamVersions(_rows.Where(IsDownstream).Select(row => row.Module!).ToArray());
+    }
 
     private async Task ReadDownstreamVersions(IReadOnlyList<InstrumentModule> modules)
     {

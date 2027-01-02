@@ -249,6 +249,9 @@ public partial class MainWindow
             : $"已分配 {modules.Count(row => row.ImagePath is not null)} / {modules.Length} 个固件";
     }
 
+    private string DownstreamTitle(PlanRow? row) => IsAs160 ? AddressedName(row)
+        : IsIc2000 ? "IC2000-柱箱" : $"IC1000-{AddressedName(row)}";
+
     private void RefreshUpgradeTarget()
     {
         PlanRow? active = _cancellation is not null && _instrument is null
@@ -261,7 +264,7 @@ public partial class MainWindow
         ProductTopologyChoice? choice = ProfilePicker.SelectedItem as ProductTopologyChoice;
         F103DetectedDevice? device = row is null ? _device : DeviceFor(row);
 
-        TargetName.Text = IsDownstream(row) ? (IsAs160 ? AddressedName(row) : $"IC1000-{AddressedName(row)}")
+        TargetName.Text = IsDownstream(row) ? DownstreamTitle(row)
             : _instrument?.Model ?? (device is not null ? device.Board.GetDisplayName() : choice?.Name) ?? "待识别";
         TargetChip.Text = row?.Chip ?? device?.BootInfo?.Chip.ToString() ?? choice?.Topology.Root.Chip ?? "—";
         TargetModule.Text = row?.Route ?? (device is not null ? $"{device.Board.GetDisplayName()} · {device.NodeId}" : "—");
@@ -288,14 +291,19 @@ public partial class MainWindow
     private void RefreshDeviceDetails(F103DetectedDevice? device)
     {
         RefreshUpgradeTarget();
-        SideMode.Text = device is null ? ModeLabel.Text : $"{PortPicker.SelectedItem} · {ModeLabel.Text}";
+        SideMode.Text = IsIc2000 ? $"TCP · {GatewayIp.Text}" :
+            device is null ? ModeLabel.Text : $"{PortPicker.SelectedItem} · {ModeLabel.Text}";
         RefreshConnectionStatus(_device);
         PlanRow? row = SelectedUpgradeRow;
         bool appStartAcknowledged = IsDownstream(row)
             ? DownstreamFor(row)?.AppStartAcknowledged == true
             : _appStartAcknowledged;
-        OtaChip chip = row?.Module?.Board == BoardType.Ic1000HighPressurePump
-            ? OtaChip.STM32F103 : SelectedChip;
+        OtaChip chip = row?.Module?.Board switch
+        {
+            BoardType.Ic1000HighPressurePump => OtaChip.STM32F103,
+            BoardType.Ic2000ColumnOven => OtaChip.STM32F407,
+            _ => SelectedChip
+        };
         string mode = device is null ? "—" : appStartAcknowledged ? "APP 启动待确认"
             : device.InBootloader ? "Bootloader" : "APP";
         DeviceDetails.ItemsSource = new[]
@@ -320,11 +328,12 @@ public partial class MainWindow
         PlanRow? row = SelectedUpgradeRow;
         bool downstream = IsDownstream(row);
         F103DetectedDevice? device = downstream ? DeviceFor(row) : _device;
-        InstrumentTitle.Text = downstream ? (IsAs160 ? AddressedName(row) : $"IC1000-{AddressedName(row)}")
+        InstrumentTitle.Text = downstream ? DownstreamTitle(row)
             : _instrument?.Model ?? device?.Board.GetDisplayName() ?? "未识别仪器";
         InstrumentDetails.Text = downstream
             ? device is null ? $"经{GatewayName} {DownstreamLink} · 待识别"
                 : $"底板 {(ushort)device.Board} · 节点 {device.NodeId} · 经{GatewayName} {DownstreamLink}"
+            : device is null && IsIc2000 ? "确认 IP 和端口后，点击「识别中位机」。"
             : device is null ? "选择串口后自动识别。旧版 APP 运行时可按复位键。"
                 : $"底板 {(ushort)device.Board} · 模块 {device.NodeId}";
         if (!downstream && device is not null && _instrument is null)
@@ -337,8 +346,12 @@ public partial class MainWindow
     {
         ConnectionBadge.Background = device is null ? ThemeBrush("Soft") : StatusColors.Succeeded.Surface;
         PortStatus.Foreground = device is null ? ThemeBrush("Muted") : StatusColors.Succeeded.Ink;
-        if (PortPicker.SelectedItem is string port)
+        if (IsIc2000)
+            PortStatus.Text = device is null ? "待识别" : device.InBootloader ? "已识别 · Boot" : "已识别 · APP";
+        else if (PortPicker.SelectedItem is string port)
             PortStatus.Text = device is null ? $"待识别 · {port}" : $"已识别 · {port}";
+        else
+            PortStatus.Text = "无可用串口";
     }
 
     private void AddLog(string message, string level = "INFO")

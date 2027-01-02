@@ -50,6 +50,8 @@ public partial class MainWindow : Window
         BaudRatePicker.ItemsSource = new[] { 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600 };
         BaudRatePicker.SelectedItem = F103SerialProbe.DefaultBaudRate;
         BaudRatePicker.SelectionChanged += OnSerialSelectionChanged;
+        GatewayIp.TextChanged += OnGatewayEndpointChanged;
+        GatewayPort.TextChanged += OnGatewayEndpointChanged;
         ProfilePicker.ItemsSource = ProductTopologyChoices;
         ProfilePicker.SelectedIndex = 0;
     }
@@ -68,20 +70,23 @@ public partial class MainWindow : Window
         ProductProfile profile = choice.Topology;
         bool usesSerial = profile.Root.Link is "串口" or "RS485";
         bool isF103 = profile.Id == "f103";
-        bool canUpgradeSerial = isF103 || HasDownstream || IsEgDirect;
+        bool canUpgrade = isF103 || HasDownstream || IsEgDirect;
         SerialPortPanel.Visibility = usesSerial ? Visibility.Visible : Visibility.Collapsed;
-        F103ProbePanel.Visibility = canUpgradeSerial ? Visibility.Visible : Visibility.Collapsed;
+        NetworkPanel.Visibility = IsIc2000 ? Visibility.Visible : Visibility.Collapsed;
+        AdvancedButton.Visibility = AutoDetectCheck.Visibility = SerialPortPanel.Visibility;
+        ReadDownstreamVersionsButton.Content = IsIc2000 ? "识别柱箱与版本" : "读取下游 APP 版本";
+        ReadDownstreamVersionsButton.ToolTip = IsIc2000 ? "经中位机 Bootloader，通过 CAN 读取柱箱信息" : null;
+        F103ProbePanel.Visibility = canUpgrade ? Visibility.Visible : Visibility.Collapsed;
         BaudRatePicker.ToolTip = HasDownstream
             ? $"设置 PC 到{GatewayName}的串口波特率。下游 {DownstreamLink} 由设备固件配置。"
             : "选择与直连设备一致的波特率";
         FirmwareColumn.Visibility = F103ProbePanel.Visibility;
         VersionColumn.Visibility = FirmwareColumn.Visibility;
-        AutoDetectCheck.Visibility = FirmwareColumn.Visibility;
         RouteColumn.Header = isF103 ? "模块" : "节点路径";
         RouteColumn.Width = new DataGridLength(HasDownstream ? 24 : 17, DataGridLengthUnitType.Star);
         FirmwareColumn.Width = new DataGridLength(HasDownstream ? 17 : 19, DataGridLengthUnitType.Star);
-        PlanTitle.Text = canUpgradeSerial ? "仪器模块与固件" : "升级顺序";
-        if (canUpgradeSerial)
+        PlanTitle.Text = canUpgrade ? "仪器模块与固件" : "升级顺序";
+        if (canUpgrade)
             ShowInstrument(null);
         else
         {
@@ -120,17 +125,19 @@ public partial class MainWindow : Window
     private bool IsF107Host => ProfilePicker.SelectedItem is ProductTopologyChoice { Topology.Id: "ic1000-host" };
     private bool IsAs160 => ProfilePicker.SelectedItem is ProductTopologyChoice { Topology.Id: "ic1000-as160" };
     private bool IsEgDirect => ProfilePicker.SelectedItem is ProductTopologyChoice { Topology.Id: "ic1000-eg" };
-    private bool HasDownstream => IsF107Host || IsAs160;
-    private string GatewayName => IsAs160 ? "进样器" : "主控板";
-    private string DownstreamLink => IsAs160 ? "CAN" : "RS485";
+    private bool IsIc2000 => ProfilePicker.SelectedItem is ProductTopologyChoice { Topology.Id: "f429-network" };
+    private bool HasDownstream => IsF107Host || IsAs160 || IsIc2000;
+    private string GatewayName => IsIc2000 ? "中位机" : IsAs160 ? "进样器" : "主控板";
+    private string DownstreamLink => IsAs160 || IsIc2000 ? "CAN" : "RS485";
 
-    private OtaChip SelectedChip => IsF107Host || IsEgDirect ? OtaChip.STM32F107 : OtaChip.STM32F103;
+    private OtaChip SelectedChip => IsIc2000 ? OtaChip.STM32F429
+        : IsF107Host || IsEgDirect ? OtaChip.STM32F107 : OtaChip.STM32F103;
 
     private SerialConnection? SelectedConnection
     {
         get
         {
-            if (PortPicker.SelectedItem is not string port)
+            if (IsIc2000 || PortPicker.SelectedItem is not string port)
                 return null;
             return BaudRatePicker.SelectedItem is int rate ? new SerialConnection(port, rate) : null;
         }
@@ -141,7 +148,7 @@ public partial class MainWindow : Window
     private bool IsDownstream(PlanRow? row) => HasDownstream &&
         row?.Module is InstrumentModule module && module != DirectModule;
 
-    private string AddressedName(PlanRow? row) => IsAs160 ? "Tigger 触发板"
+    private string AddressedName(PlanRow? row) => IsIc2000 ? "柱箱" : IsAs160 ? "Tigger 触发板"
         : IsEgDirect || row?.Module?.Board == BoardType.Ic1000Generator ? "EG" : "高压泵";
 
     private PlanRow? SelectedUpgradeRow => PlanGrid.SelectedItem is PlanRow selected
@@ -167,7 +174,7 @@ public partial class MainWindow : Window
 
     private void UpdateAutomaticHandshake()
     {
-        if (_cancellation is not null || _closeWhenIdle)
+        if (IsIc2000 || _cancellation is not null || _closeWhenIdle)
             return;
 
         if (F103ProbePanel.Visibility != Visibility.Visible)
@@ -289,7 +296,9 @@ public partial class MainWindow : Window
         PlanRow? row = SelectedUpgradeRow;
         bool oneClickOnly = IsDownstream(row) || IsEgDirect;
         bool available = F103ProbePanel.Visibility == Visibility.Visible &&
-            _cancellation is null && SelectedConnection is not null;
+            _cancellation is null && (IsIc2000 ? _device is not null : SelectedConnection is not null);
+        IdentifyGatewayButton.IsEnabled = IsIc2000 && _cancellation is null;
+        IdentifyGatewayButton.Content = _device is null ? "识别中位机" : "重新识别";
         WaitButton.IsEnabled = PingButton.IsEnabled = InfoButton.IsEnabled = available && !oneClickOnly;
         WaitButton.Visibility = PingButton.Visibility = InfoButton.Visibility = ImageCheckButton.Visibility =
             WriteButton.Visibility = oneClickOnly ? Visibility.Collapsed : Visibility.Visible;
@@ -306,7 +315,7 @@ public partial class MainWindow : Window
         ProbeButton.Content = IsDownstream(row) && _device is { InBootloader: false }
             ? $"读取{AddressedName(row)} APP 版本"
             : oneClickOnly ? $"识别{AddressedName(row)}" : "识别仪器";
-        AdvancedButton.IsEnabled = available;
+        AdvancedButton.IsEnabled = available && !IsIc2000;
         FirmwareFolderButton.IsEnabled = available && _instrument is not null;
         SelectImageButton.IsEnabled = available && row is not null;
         StartAppButton.IsEnabled = available && !oneClickOnly && row is not null;
@@ -341,7 +350,7 @@ public partial class MainWindow : Window
             instrument = null;
         string? model = instrument?.Model;
         _instrument = instrument is not null && instrument.EntryModule.Address == device?.NodeId ? instrument : null;
-        ModeLabel.Text = model ?? "串口识别";
+        ModeLabel.Text = model ?? (IsIc2000 ? "TCP 识别" : "串口识别");
         FirmwareFolderButton.Visibility = _instrument is null ? Visibility.Collapsed : Visibility.Visible;
 
         if (!sameDevice)
@@ -576,6 +585,11 @@ public partial class MainWindow : Window
 
     private async void OnStartApp(object sender, RoutedEventArgs e)
     {
+        if (IsIc2000)
+        {
+            await RunNetworkAction(NetworkAction.StartGateway);
+            return;
+        }
         if (DirectModule is not InstrumentModule module || _device is not F103DetectedDevice device)
             return;
 
@@ -917,6 +931,7 @@ public partial class MainWindow : Window
         AdvancedPopup.IsOpen = false;
         _cancellation = cancellation;
         ProfilePicker.IsEnabled = SerialPortPanel.IsEnabled = F103ProbePanel.IsEnabled = false;
+        NetworkPanel.IsEnabled = IdentifyGatewayButton.IsEnabled = false;
         StartHostAppButton.IsEnabled = false;
         ReadDownstreamVersionsButton.IsEnabled = false;
         AutoDetectCheck.IsEnabled = false;
@@ -934,6 +949,7 @@ public partial class MainWindow : Window
         }
 
         ProfilePicker.IsEnabled = SerialPortPanel.IsEnabled = F103ProbePanel.IsEnabled = true;
+        NetworkPanel.IsEnabled = true;
         AutoDetectCheck.IsEnabled = true;
         PlanGrid.IsEnabled = true;
         CancelButton.IsEnabled = false;

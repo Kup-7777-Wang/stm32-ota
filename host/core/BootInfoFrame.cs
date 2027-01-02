@@ -22,7 +22,9 @@ public enum ModuleRole : ushort
 public enum OtaChip : ushort
 {
     STM32F103 = 0x0103,
-    STM32F107 = 0x0107
+    STM32F107 = 0x0107,
+    STM32F407 = 0x0407,
+    STM32F429 = 0x0429
 }
 
 public sealed record F103BootInfo(Version BootloaderVersion, ushort FlashKiB)
@@ -394,7 +396,7 @@ public static class BootInfoFrame
         return (instrument, role, nodeId, Convert.ToHexString(uid));
     }
 
-    private static byte[] CreateRequest(byte command, byte sequence, ReadOnlySpan<byte> payload = default)
+    internal static byte[] CreateRequest(byte command, byte sequence, ReadOnlySpan<byte> payload = default)
     {
         var frame = new byte[FrameOverhead + payload.Length];
         frame[0] = Start1;
@@ -409,7 +411,7 @@ public static class BootInfoFrame
         return frame;
     }
 
-    private static ReadOnlySpan<byte> ValidateReply(
+    internal static ReadOnlySpan<byte> ValidateReply(
         ReadOnlySpan<byte> frame, byte sequence, byte command, int payloadSize)
     {
         string name = command switch

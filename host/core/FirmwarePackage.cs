@@ -144,8 +144,7 @@ public static class FirmwarePackage
     private static InstrumentUpgradeStep Resolve(ushort board, ushort node, string version)
     {
         ValidateVersion(version);
-        var profile = InstrumentUpgradeProfile.FindByEntryBoard((BoardType)board);
-        return profile?.Steps.SingleOrDefault(s => s.Module.Board == (BoardType)board && s.Module.Address == node)
+        return InstrumentUpgradeProfile.FindModule((BoardType)board, node)
             ?? throw new InvalidDataException($"不支持的固件目标，底板 {board}、节点 {node}。");
     }
 
@@ -160,7 +159,11 @@ public static class FirmwarePackage
     {
         ValidateVersion(appVersion);
         var module = target.Module;
-        F103SerialProbe.ValidateVectors(data, Enum.Parse<OtaChip>(target.Step.Node.Chip));
+        var chip = Enum.Parse<OtaChip>(target.Step.Node.Chip);
+        if (chip is OtaChip.STM32F407 or OtaChip.STM32F429)
+            Ic2000Image.Validate(data, chip);
+        else
+            F103SerialProbe.ValidateVectors(data, chip);
         F103ImageInfo info = F103ImageInfo.Calculate(data);
         return new Image((ushort)module.Board, module.Address, version, module.FirmwareName, info.Size,
             info.Crc32.ToString("X8"), Convert.ToHexString(SHA256.HashData(data)), appVersion);

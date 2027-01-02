@@ -42,6 +42,14 @@ public sealed class InstrumentUpgradeProfile
             EgModule
         ]);
 
+    private static readonly InstrumentUpgradeProfile Ic2000Middle = new(
+        "IC2000-中位机",
+        ProductProfiles.All.Single(profile => profile.Id == "f429-network"),
+        [
+            new("ic2000-middle", Ic2000Image.GatewayNode, BoardType.Ic2000MidController, "IC2000-MIDDLE.bin"),
+            new("ic2000-pillar", Ic2000Image.PillarNode, BoardType.Ic2000ColumnOven, "IC2000-PILLARBOX.bin")
+        ]);
+
     public string Model { get; }
     public InstrumentModule EntryModule { get; }
     public IReadOnlyList<InstrumentUpgradeStep> Steps { get; }
@@ -62,8 +70,16 @@ public sealed class InstrumentUpgradeProfile
         BoardType.Ic1000Host => Ic1000Host,
         BoardType.Ic1000Generator => Ic1000Eg,
         BoardType.Ic1000As160Sampler => Ic1000As160,
+        BoardType.Ic2000MidController => Ic2000Middle,
         _ => null
     };
+
+    internal static InstrumentUpgradeStep? FindModule(BoardType board, ushort node)
+    {
+        // The column oven is addressed through the gateway, never as a PC entry point.
+        var profile = board == BoardType.Ic2000ColumnOven ? Ic2000Middle : FindByEntryBoard(board);
+        return profile?.Steps.SingleOrDefault(s => s.Module.Board == board && s.Module.Address == node);
+    }
 
     public IReadOnlyDictionary<string, string> FindFirmwareFiles(string folder)
     {

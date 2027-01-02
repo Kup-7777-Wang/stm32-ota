@@ -194,13 +194,13 @@ public partial class MainWindow
     // Query only APP identities, only once per identification/import. Never request Boot to find versions.
     private void ScheduleLibraryScan()
     {
-        if (_libraryScanScheduled || _closeWhenIdle || !HasDownstream || _device is not { InBootloader: false } ||
+        if (IsIc2000 || _libraryScanScheduled || _closeWhenIdle || !HasDownstream || _device is not { InBootloader: false } ||
             _library.Items.Count == 0) return;
         _libraryScanScheduled = true;
         Dispatcher.InvokeAsync(async () =>
         {
             _libraryScanScheduled = false;
-            if (_closeWhenIdle || _cancellation is not null || _handshakeCancellation is not null ||
+            if (IsIc2000 || _closeWhenIdle || _cancellation is not null || _handshakeCancellation is not null ||
                 _device is not { InBootloader: false } || !HasDownstream)
                 return;
             var modules = _rows.Where(IsDownstream).Select(r => r.Module!)
@@ -235,7 +235,9 @@ public partial class MainWindow
                     throw new InvalidDataException($"{module.FirmwareName} 的版本或连接状态已变化，请重新识别设备并选择固件。");
                 holds.Add(source.Pin(module));
             }
-            if (HasDownstream && runAfterWrite)
+            if (IsIc2000 && runAfterWrite)
+                await RunNetworkAction(NetworkAction.Upgrade);
+            else if (HasDownstream && runAfterWrite)
                 await RunHostUpgrade();
             else
                 await RunUpgrade(runAfterWrite);

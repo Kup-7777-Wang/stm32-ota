@@ -95,7 +95,43 @@ try
     library.Reload();
     using (latest.Pin(module))
         Check(library.Find(module) == latest, "cache repaired from signed package");
+
+    var network = InstrumentUpgradeProfile.FindByEntryBoard(BoardType.Ic2000MidController)!;
+    var pillar = network.Steps[0].Module;
+    var middle = network.EntryModule;
+    Check(network.Steps.Count == 2 && network.Steps[1].Module == middle &&
+          pillar is { Board: BoardType.Ic2000ColumnOven, Address: 205, FirmwareName: "IC2000-PILLARBOX.bin" } &&
+          middle is { Board: BoardType.Ic2000MidController, Address: 429, FirmwareName: "IC2000-MIDDLE.bin" },
+          "IC2000 CAN child before TCP gateway");
+    Check(InstrumentUpgradeProfile.FindByEntryBoard(pillar.Board) == null, "no direct PC entry for CAN pillar");
+    FirmwareInput Ic2000Input(InstrumentModule target, uint stack)
+    {
+        string path = Path.Combine(root.FullName, target.FirmwareName);
+        byte[] bin = new byte[10];
+        BinaryPrimitives.WriteUInt32LittleEndian(bin, stack);
+        BinaryPrimitives.WriteUInt32LittleEndian(bin.AsSpan(4), 0x08040009);
+        File.WriteAllBytes(path, bin);
+        return new((ushort)target.Board, target.Address, "1.0.0", path);
+    }
+    var ovenBin = Ic2000Input(pillar, 0x20020000);
+    var gatewayBin = Ic2000Input(middle, 0x20030000);
+    string networkPackage = Pack(ovenBin, gatewayBin);
+    Check(library.Import(networkPackage) == new FirmwareImportResult(2, 0, 0), "IC2000 package round trip");
+    foreach (var step in network.Steps)
+    {
+        var item = library.Find(step.Module)!;
+        using (item.Pin(step.Module))
+            Ic2000Image.Load(item.Path, step.Module);
+        Check(item.AppVersion == new Version(1, 0, 0), "IC2000 pinned version");
+    }
+    Reject<InvalidDataException>(() => Ic2000Image.Load(ovenBin.Path, middle), "pillar BIN in gateway slot");
+    Reject<InvalidDataException>(() => Ic2000Image.Load(gatewayBin.Path, pillar), "gateway BIN in pillar slot");
+    Reject<InvalidDataException>(() => Ic2000Image.Load(Ic2000Input(pillar, 0x20030000).Path, pillar),
+        "F407 MSP out of range");
+    File.WriteAllBytes(gatewayBin.Path, [0, 0, 3, 0x20, 9, 0, 0, 8, 0, 0]);
+    Reject<InvalidDataException>(() => Ic2000Image.Load(gatewayBin.Path, middle), "reset vector in Boot");
     Console.WriteLine($"PASS · {checks} firmware checks");
+    Ic2000TcpTests.Run();
 
     void RejectArchive(string name, Action<ZipArchive> edit)
     {
