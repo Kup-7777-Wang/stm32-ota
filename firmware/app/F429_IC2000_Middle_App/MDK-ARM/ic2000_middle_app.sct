@@ -1,0 +1,13 @@
+; STM32F429ZG, 1 MiB. Boot + state occupy 0x08000000..0x0803FFFF.
+LR_APP 0x08040000 0x000C0000 {
+    ER_APP 0x08040000 0x000C0000 {
+        *.o (RESET, +First)
+        *(InRoot$$Sections)
+        .ANY (+RO)
+        .ANY (+XO)
+    }
+    ; Keep all DMA buffers in ordinary, Ethernet-accessible SRAM.
+    RW_SRAM 0x20000000 0x00030000 {
+        .ANY (+RW +ZI)
+    }
+}
